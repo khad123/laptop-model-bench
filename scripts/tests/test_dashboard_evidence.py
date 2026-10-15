@@ -36,10 +36,11 @@ class Standard100LoaderTests(unittest.TestCase):
             path = Path(tmp) / "summary.json"
             path.write_text(json.dumps(_summary("m.gguf", tasks)))
             records = evidence.load_standard100(Path(tmp) / "summary.json", {})
-        metrics = {r.metric for r in records}
-        self.assertIn("quality_index_overall", metrics)
-        self.assertIn("arc_challenge", metrics)
-        self.assertTrue(all(r.axis == "quality" for r in records))
+        quality_metrics = {r.metric for r in records if r.axis == "quality"}
+        self.assertEqual(
+            quality_metrics,
+            {"quality_index_overall", "arc_challenge", "hellaswag", "gsm8k", "practical", "evalplus"},
+        )
 
     def test_unknown_correctness_is_excluded_from_denominator(self):
         # 10 of 20 ARC tasks have correct=None (sandbox never scored them)

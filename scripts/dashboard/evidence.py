@@ -1,4 +1,14 @@
-"""Flat, provenance-carrying evidence records read from existing result artifacts."""
+"""Flat, provenance-carrying evidence records read from existing result artifacts.
+
+Installed-model resolution uses a key-try chain, because run summaries record aliases
+(for example ``nanbeige4.2-3b-gguf-nanbeige4.2-3b-q4_k_m``) rather than on-disk file
+names. Every ``EvidenceRecord`` is stamped by trying, in order, the model file, the
+model id and the model label, each raw and then passed through
+:func:`model_key_from_file`, against ``cache_paths``. The first key present wins and
+supplies ``model_path``; when no key is present the record is ``installed=False`` with
+``model_path=None``. Callers building ``cache_paths`` (Tasks 3 and 8) must honour the
+same chain by keying the table with any of those forms.
+"""
 
 from __future__ import annotations
 
@@ -92,18 +102,34 @@ def _is_valid_run(run: dict[str, Any]) -> bool:
 def _identity(run: dict[str, Any], cache_paths: dict[str, str],
               source_path: str, source_mtime: str) -> dict[str, Any]:
     model_file = run.get("model_file") or run.get("model", "unknown")
+    model_path = _resolve_model_path(run, cache_paths)
     return {
         "model_key": model_key_from_file(model_file),
         "model_label": run.get("model", model_file),
         "model_file": model_file,
-        "model_path": cache_paths.get(model_file),
+        "model_path": model_path,
         "protocol": _BENCHMARK,
-        "protocol_version": str(run.get("manifest_digest") or _BENCHMARK),
+        "protocol_version": _protocol_version(run),
         "comparable_group": _BENCHMARK,
         "source_path": source_path,
         "source_mtime": source_mtime,
-        "installed": model_file in cache_paths,
+        "installed": model_path is not None,
     }
+
+
+def _resolve_model_path(run: dict[str, Any], cache_paths: dict[str, str]) -> str | None:
+    for raw in (run.get("model_file"), run.get("model_id"), run.get("model")):
+        if not raw:
+            continue
+        for key in (raw, model_key_from_file(raw)):
+            if key in cache_paths:
+                return cache_paths[key]
+    return None
+
+
+def _protocol_version(run: dict[str, Any]) -> str:
+    digest = run.get("manifest_digest")
+    return str(digest)[:12] if digest else _BENCHMARK
 
 
 def _quality_records(run: dict[str, Any], identity: dict[str, Any]) -> list[EvidenceRecord]:
@@ -131,18 +157,11 @@ def _quality_records(run: dict[str, Any], identity: dict[str, Any]) -> list[Evid
 
 def _telemetry_records(run: dict[str, Any], identity: dict[str, Any]) -> list[EvidenceRecord]:
     records = []
-    if "peak_rss_gib" in run:
-        records.append(EvidenceRecord(
-            **identity, axis="resource", metric="peak_rss_gib",
-            value=_number(run.get("peak_rss_gib")), unit="GiB",
-            correct=None, n=None, num_choices=None))
-    tasks = run.get("tasks", [])
-    for metric in ("generation_tokens_per_second", "prompt_tokens_per_second"):
-        if any(metric in item for item in tasks):
+    for metric, unit in (("peak_rss_gib", "GiB"), ("elapsed_seconds", "seconds")):
+        if metric in run:
             records.append(EvidenceRecord(
-                **identity, axis="speed", metric=metric,
-                value=_average(item.get(metric) for item in tasks), unit="tokens/s",
-                correct=None, n=None, num_choices=None))
+                **identity, axis="resource", metric=metric, value=_number(run.get(metric)),
+                unit=unit, correct=None, n=None, num_choices=None))
     return records
 
 
@@ -152,12 +171,6 @@ def _percent(correct: int, n: int) -> float | None:
 
 def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def _average(values) -> float | None:
-    numbers = [float(value) for value in values if isinstance(value, (int, float))
-               and not isinstance(value, bool)]
-    return round(sum(numbers) / len(numbers), 2) if numbers else None
 
 
 def _source_mtime(path: Path) -> str:
