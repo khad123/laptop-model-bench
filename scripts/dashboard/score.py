@@ -92,6 +92,7 @@ class ModelScore:
     size_gib: float | None
     fits: bool | None
     headroom_gib: float | None
+    peak_swap_used_gib: float | None
     loop_stop_rate: float | None
     loop_stop_counts: str | None
     format_compliance: float | None
@@ -219,6 +220,7 @@ def _score_model(model_key: str, records: list[EvidenceRecord]) -> ModelScore:
         fits=_fits(peak_rss_gib, peak_swap_used_gib),
         headroom_gib=None if peak_rss_gib is None
         else round(RAM_BUDGET_GIB - peak_rss_gib, 4),
+        peak_swap_used_gib=peak_swap_used_gib,
         loop_stop_rate=loop_stop_rate,
         loop_stop_counts=(loop_counts.notes or None) if loop_counts else None,
         format_compliance=format_compliance,

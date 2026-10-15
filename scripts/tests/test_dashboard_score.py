@@ -255,6 +255,20 @@ class FitAndUsabilityTests(unittest.TestCase):
                       _record("phi", "resource", "peak_swap_used_gib", 2.454002)])
         self.assertFalse(score.score_models(records)[0].fits)
 
+    def test_peak_swap_used_gib_is_read_from_its_metric_record(self):
+        # R18/R37: three resource records; the swap figure comes from its own metric name,
+        # and is None (never zero) when the run recorded no swap metric
+        records = (_model("phi", {"evalplus": (21, 30)})
+                   + [_record("phi", "resource", "elapsed_seconds", 1390.011),
+                      _record("phi", "resource", "peak_swap_used_gib", 2.454002),
+                      _record("phi", "resource", "peak_rss_gib", 5.1394)])
+        phi = score.score_models(records)[0]
+        self.assertEqual(phi.peak_swap_used_gib, 2.454002)
+        self.assertEqual(phi.peak_rss_gib, 5.1394)
+        self.assertFalse(phi.fits)
+        self.assertIsNone(score.score_models(_model("a", {"evalplus": (21, 30)}))[
+            0].peak_swap_used_gib)
+
     def test_fits_is_none_when_swap_is_unknown(self):
         # RSS known but swap never measured -> unknown, never a false True
         records = (_model("a", {"evalplus": (21, 30)})
