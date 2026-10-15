@@ -24,14 +24,17 @@ def proportion_interval(correct: int, n: int, z: float = 1.96) -> tuple[float, f
 
 
 def scaled_interval(correct: int, n: int, num_choices: int, z: float = 1.96) -> tuple[float, float] | None:
-    """Return the Wald interval rescaled into chance-corrected units, or None when undefined."""
+    """Return the Wald interval rescaled into chance-corrected units, clamped to [0, 1]."""
     if n <= 0 or num_choices < 2:
         return None
     interval = proportion_interval(correct, n, z)
     if interval is None:
         return None
-    scale = 1 / (1 - 1 / num_choices)
-    return (interval[0] * scale, interval[1] * scale)
+    baseline = 1 / num_choices
+    scale = 1 / (1 - baseline)
+    low, high = interval
+    return (max(0.0, min(1.0, (low - baseline) * scale)),
+            max(0.0, min(1.0, (high - baseline) * scale)))
 
 
 def intervals_overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:

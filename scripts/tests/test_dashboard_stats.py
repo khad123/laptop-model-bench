@@ -44,10 +44,17 @@ class IntervalTests(unittest.TestCase):
     def test_interval_none_when_n_is_zero(self):
         self.assertIsNone(stats.proportion_interval(0, 0))
 
-    def test_scaled_interval_widens_with_fewer_choices(self):
-        _, four_choice_high = stats.scaled_interval(15, 20, 4)
-        _, two_choice_high = stats.scaled_interval(15, 20, 2)
-        self.assertLess(four_choice_high, two_choice_high)
+    def test_scaled_interval_stays_within_zero_and_one(self):
+        for correct, n, choices in ((15, 20, 4), (15, 20, 2), (20, 20, 4), (0, 20, 4), (3, 20, 4)):
+            low, high = stats.scaled_interval(correct, n, choices)
+            self.assertGreaterEqual(low, 0.0, (correct, n, choices))
+            self.assertLessEqual(high, 1.0, (correct, n, choices))
+        self.assertEqual(stats.scaled_interval(20, 20, 4), (1.0, 1.0))
+
+    def test_scaled_interval_is_wider_than_the_raw_interval(self):
+        raw_low, raw_high = stats.proportion_interval(15, 20)
+        scaled_low, scaled_high = stats.scaled_interval(15, 20, 4)
+        self.assertGreater(scaled_high - scaled_low, raw_high - raw_low)
 
     def test_overlap_detects_the_known_evalplus_tie(self):
         # MiniCPM5-2B 21/30 and Phi-4-mini 21/30 at n=30 are identical
