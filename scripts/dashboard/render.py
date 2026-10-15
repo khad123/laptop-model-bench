@@ -1,7 +1,11 @@
-"""Self-contained HTML rendering: shell, quality table and recommendation strip (spec 6.3).
+"""Self-contained HTML rendering: the page shell and every section builder (spec 6.3).
 
-Task 7 appends the Pareto, resource, reliability and provenance views to this module, so
-every section builder here is a small pure function of the scored rows.
+Each section is a small pure function of the scored rows: the recommendation strip, the
+quality table, the Pareto scatter, the resource-fit table, the two per-protocol reliability
+tables and the provenance table. The static page material (``CSS``/``JS``) and the page-wide
+display constants live in :mod:`dashboard.render_common`; the methodology prose lives in
+:mod:`dashboard.render_methodology`. This module stays the composition root and re-exports
+those names, so the public surface is unchanged.
 
 Conventions this module exists to keep honest:
 
@@ -33,11 +37,17 @@ import re
 from pathlib import Path
 
 from . import audit, score, stats
+from .evidence import EvidenceRecord, SPEED_SOURCE_IN_RUN
+from .render_common import (APP_PROTOCOL, APP_RUNS_PER_MODEL, CSS, FITS_NO, FITS_YES,
+                            HEADROOM_WARNING_GIB, JS, MISSING, STANDARD_PROTOCOL,
+                            TIED_MARKER)
+from .render_methodology import methodology_block
 
-MISSING = "\u2014"
-TIED_MARKER = "\u2248"
-UPPER_BOUND_MARKER = "\u2264"
-FORMAT_COMPLIANCE_CEILING = 0.70
+SVG_MARGIN_LEFT = 66
+SVG_MARGIN_RIGHT = 26
+SVG_MARGIN_TOP = 26
+SVG_MARGIN_BOTTOM = 52
+POINT_RADIUS = 5.0
 KNOWLEDGE_CATEGORIES: tuple[str, ...] = ("arc_challenge", "hellaswag")
 CATEGORY_COLUMNS: tuple[tuple[str, str], ...] = (
     ("evalplus", "Coding"),
@@ -74,96 +84,17 @@ CSV_FIELDS: tuple[str, ...] = (
     "format_compliance", "unusable", "unusable_reason",
 )
 
-_CSS = """
-:root{color-scheme:light}
-*{box-sizing:border-box}
-body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
-margin:0;padding:1.25rem;color:#17202a;background:#fff}
-h1{font-size:1.45rem;margin:0 0 .2rem}
-h2{font-size:1.1rem;margin:1.6rem 0 .5rem;padding-bottom:.2rem;border-bottom:1px solid #d5d8dc}
-h3{font-size:.85rem;margin:.9rem 0 .3rem;text-transform:uppercase;letter-spacing:.03em;color:#566573}
-p{margin:.35rem 0;max-width:90ch}
-ul{margin:.35rem 0;padding-left:1.1rem;max-width:90ch}
-li{margin:.2rem 0}
-.meta{color:#566573;font-size:.85rem}
-.note{color:#283747;font-size:.87rem}
-code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em}
-pre{background:#f4f6f7;border:1px solid #e5e7e9;border-radius:4px;padding:.45rem .6rem;
-overflow-x:auto;max-width:90ch}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
-.scroll{overflow-x:auto}
-th,td{padding:.4rem .45rem;border-bottom:1px solid #e5e7e9;text-align:right;vertical-align:top}
-th{position:sticky;top:0;background:#f4f6f7;z-index:1;font-size:.78rem;white-space:nowrap}
-#quality-table th{cursor:pointer}
-#quality-table th:hover{background:#e8ebed}
-#quality-table th:focus-visible{outline:2px solid #2874a6;outline-offset:-2px}
-td[data-col="model"],th[data-col="model"],td[data-col="ties"],th[data-col="ties"],
-td[data-col="quant"],th[data-col="quant"]{text-align:left}
-#audit-table th,#audit-table td{text-align:left}
-td[data-col="model"]{min-width:13rem;white-space:normal}
-.n{color:#5d6d7e;font-size:.78rem;white-space:nowrap}
-.ci{color:#5d6d7e;font-size:.82rem;white-space:nowrap}
-.badge{display:inline-block;padding:.05rem .35rem;border-radius:.6rem;font-size:.72rem;
-white-space:nowrap}
-.badge.partial{background:#fef5e7;color:#9c640c;border:1px solid #f5cba7}
-.badge.unusable{background:#fdedec;color:#922b21;border:1px solid #f1948a}
-.badge.notinstalled{background:#eceff1;color:#455a64;border:1px solid #b0bec5}
-.badge.lowpower{background:#eaf2f8;color:#21618c;border:1px solid #a9cce3}
-.unusable-row td[data-col="model"]{border-left:3px solid #e74c3c}
-.partial-row td[data-col="index"]{background:#fffaf0}
-.tied{color:#1a5276;font-weight:600}
-details.ties{display:inline}
-details.ties summary{cursor:pointer;color:#1a5276;font-size:.82rem}
-.twlist{font-size:.78rem;color:#283747;white-space:normal}
-.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.6rem}
-.card{border:1px solid #e5e7e9;border-radius:6px;padding:.55rem .65rem;background:#fbfcfc}
-.card .winner{margin:.2rem 0 0;font-weight:600}
-.card .ties{margin:.35rem 0 0;font-size:.82rem;color:#283747}
-.card .empty{margin:.2rem 0 0;color:#566573;font-style:italic}
-.tw{font-variant-numeric:normal}
-.axis{color:#566573;font-weight:400;text-transform:none;letter-spacing:0}
-section{margin-bottom:.6rem}
-"""
-
-_JS = """
-document.querySelectorAll('#quality-table th').forEach((h, i) => {
-  h.title = 'Click, or focus and press Enter, to sort';
-  h.tabIndex = 0;
-  const sort = () => {
-    const body = document.querySelector('#quality-table tbody');
-    const rows = [...body.rows];
-    const asc = h.dataset.dir !== 'asc';
-    document.querySelectorAll('#quality-table th').forEach(o => o.removeAttribute('aria-sort'));
-    h.dataset.dir = asc ? 'asc' : 'desc';
-    h.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
-    rows.sort((x, y) => {
-      const a = x.cells[i].dataset.sort ?? x.cells[i].textContent.trim();
-      const c = y.cells[i].dataset.sort ?? y.cells[i].textContent.trim();
-      let value;
-      if (a === '' || c === '') { value = a.localeCompare(c); }
-      else {
-        const left = Number(a), right = Number(c);
-        value = Number.isFinite(left) && Number.isFinite(right)
-          ? left - right : a.localeCompare(c);
-      }
-      return asc ? value : -value;
-    });
-    rows.forEach(row => body.appendChild(row));
-  };
-  h.addEventListener('click', sort);
-  h.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-      event.preventDefault();
-      sort();
-    }
-  });
-});
-"""
-
 
 def render_html(scores: list[score.ModelScore], groups: list[list[str]],
-                findings: list[audit.AuditFinding], generated_at: str) -> str:
-    """Return the whole self-contained dashboard page for the given inputs."""
+                findings: list[audit.AuditFinding], generated_at: str,
+                records: list[EvidenceRecord] | None = None) -> str:
+    """Return the whole self-contained dashboard page for the given inputs.
+
+    ``records`` is optional for backward compatibility with callers that only hold scored
+    rows, but acceptance criterion 4 needs it: without the evidence records the page cannot
+    trace a single score to its source artifact, so the provenance view states that it was
+    not supplied rather than silently showing an empty table.
+    """
     parts = [
         "<!doctype html>",
         '<html lang="en">',
@@ -171,7 +102,7 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>Laptop model bench — consolidated dashboard</title>",
-        f"<style>{_CSS}</style>",
+        f"<style>{CSS}</style>",
         "</head>",
         "<body>",
         "<h1>Laptop model bench</h1>",
@@ -194,6 +125,27 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         "is the pairwise tied-with column.</p>",
         quality_table(scores, groups),
         "</section>",
+        '<section id="pareto">',
+        "<h2>Pareto: quality against speed</h2>",
+        '<p class="note">Quality index (y) against decode tokens/s (x) as two separate '
+        "axes, never blended into a composite (spec 5.4). Each point is labelled with its "
+        "speed source (spec 12.4): there is no quality+speed score here. Filled points are "
+        "Pareto-optimal; hollow points are dominated by another plotted model.</p>",
+        pareto_svg(scores),
+        _pareto_note(scores),
+        "</section>",
+        '<section id="resources">',
+        "<h2>Resource fit</h2>",
+        resource_table(scores),
+        "</section>",
+        '<section id="reliability">',
+        "<h2>Reliability, by protocol</h2>",
+        reliability_table(scores, records),
+        "</section>",
+        '<section id="provenance">',
+        "<h2>Provenance</h2>",
+        provenance_table(records),
+        "</section>",
         '<section id="audit">',
         "<h2>Audit</h2>",
         _audit_section(findings),
@@ -202,7 +154,7 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         "<h2>Methodology and limits</h2>",
         methodology_block(scores),
         "</section>",
-        f"<script>{_JS}</script>",
+        f"<script>{JS}</script>",
         "</body>",
         "</html>",
         "",
@@ -249,106 +201,197 @@ def quality_table(scores: list[score.ModelScore], groups: list[list[str]]) -> st
             f"<tbody>{rows}</tbody></table></div>")
 
 
-def methodology_block(scores: list[score.ModelScore]) -> str:
-    """Return the self-explaining methodology and measurement-limits section."""
-    swap = [item.peak_swap_used_gib for item in scores
-            if item.peak_swap_used_gib is not None]
-    fits = sum(1 for item in scores if item.fits)
+def pareto_svg(scores: list[score.ModelScore], width: int = 900,
+               height: int = 480) -> str:
+    """Return an inline SVG scatter of quality index (y) against decode tokens/s (x).
+
+    Two axes, two units, no composite (spec 5.4). Every point carries its speed source - a
+    circle for ``llama-bench``, a diamond for the Standard-100 in-run panel (spec 12.4) - so
+    a model without a llama-bench run is plotted from in-run data and never dropped. Only a
+    model holding both a quality index and a decode rate can be placed on the axes; the rest
+    are named below the plot rather than silently omitted. Pareto-optimal points are filled,
+    dominated points are hollow rings. The axes scale to the data, with a guard so an empty
+    or single-point input cannot divide by zero.
+    """
+    width = max(int(width), 320)
+    height = max(int(height), 200)
+    points = sorted(
+        (item for item in scores
+         if item.quality_index is not None and item.decode_tokens_per_second is not None),
+        key=lambda item: (item.decode_tokens_per_second, item.model_key))
+    if not points:
+        return (f'<svg class="pareto" viewBox="0 0 {width} {height}" width="{width}" '
+                f'height="{height}" role="img" aria-label="No plotted model">'
+                f'<text class="empty" x="{width // 2}" y="{height // 2}" '
+                f'text-anchor="middle">No model has both a quality index and a decode rate '
+                f"to plot.</text></svg>")
+    left, top = SVG_MARGIN_LEFT, SVG_MARGIN_TOP
+    plot_w = width - left - SVG_MARGIN_RIGHT
+    plot_h = height - top - SVG_MARGIN_BOTTOM
+    x0, x1 = _axis_domain([item.decode_tokens_per_second for item in points])
+    y0, y1 = _axis_domain([item.quality_index for item in points])
+
+    def sx(value: float) -> float:
+        return left + (value - x0) / (x1 - x0) * plot_w
+
+    def sy(value: float) -> float:
+        return top + (y1 - value) / (y1 - y0) * plot_h
+
+    frontier = {item.model_key for item in points if not _dominated(item, points)}
     parts = [
-        "<h3>Headline quality index</h3>",
-        "<p>The headline is the <strong>quality index</strong>: the equal-weight mean of "
-        "the chance-corrected category scores (spec 5.3). Multiple-choice categories "
-        "(ARC-Challenge, HellaSwag) are chance-corrected per spec 5.1:</p>",
-        "<pre>norm = (raw \u2212 1/num_choices) / (1 \u2212 1/num_choices) \u00d7 100\n"
-        "if raw &lt; random baseline: norm = 0</pre>",
-        "<p>Generative categories (Coding, Math reasoning, Practical) have no chance "
-        "baseline, so norm = raw \u00d7 100 (spec 5.2). The index is the mean of the five "
-        "chance-corrected components, with ARC-Challenge and HellaSwag weighted "
-        "separately; the Knowledge (MCQ) column groups those two components for reading, "
-        "so the four displayed category columns do not themselves average to the index. "
-        "Each index cell reports how many of the five categories contributed to it.</p>",
-        "<p><strong>Instruction-following is omitted because no data source exists</strong> "
-        "for it: Phase 5 holds only 2-4 models on the current task set, the rest on an "
-        "incompatible version, so spec 12.2 excludes it from the index. It is left out "
-        "explicitly, not silently.</p>",
-        "<h3>Uncertainty and ties</h3>",
-        "<p>Every score cell shows its n. Category intervals are 95% intervals from the "
-        "lm-evaluation-harness accuracy SEM, SE = sqrt(p \u00d7 (1 \u2212 p) / n), scaled "
-        "onto the chance-corrected scale. The index interval is rendered as "
-        "<code>index \u00b1 quality_index_se</code>, where <strong>quality_index_se is a "
-        "95% half-width and not a standard error</strong>, despite the field name.</p>",
-        "<p><strong>The tie claim is pairwise</strong> (spec 12.7): two models are tied "
-        "when their index intervals overlap <em>or</em> any shared category's intervals "
-        "overlap. The <em>Tied with</em> column lists exactly the models mutually tied "
-        "with that row, and a recommendation card splits the same set into the models tied "
-        "on that axis and those tied only on the index or another category. The "
-        "<em>Display cluster</em> column is a connected component: rows that share a "
-        "cluster are chained by overlapping intervals, and rows in one cluster can carry "
-        "different ranks, so cluster membership is display grouping only and is not a "
-        "claim that every member is tied to every other. The <em>Rank</em> column is a "
-        "display ordinal computed once over the full model set, labelled as such, and is "
-        "never the tie claim.</p>",
-        f"<p>Subsets below n={score.LOW_POWER_N} are marked low power: a \"low power\" "
-        "badge is rendered in the affected score cells, and the affected categories are "
-        "listed in the CSV as <code>low_power_categories</code>. Such a sample cannot "
-        "resolve differences under about 18 percentage points, so it is never presented "
-        "as an ordinary measurement.</p>",
-        "<h3>No blended quality+speed headline (spec 5.4)</h3>",
-        "<p>No accepted composite of quality and speed exists in the field, so quality, "
-        "speed, fit and size are separate axes on this page. No quality+speed composite is "
-        "the headline, and none is computed.</p>",
-        "<h3>Usability threshold (spec 12.6)</h3>",
-        "<p>A model is flagged <strong>unusable</strong> when either its app-generation "
-        f"loop-stop rate is \u2265 {_percent(score.UNUSABLE_LOOP_RATE)} or its "
-        "Standard-100 format compliance is &lt; "
-        f"{_percent(score.UNUSABLE_FORMAT_COMPLIANCE)}. The flag annotates; it never "
-        "deletes a row, and unusable and unmeasured models stay visible.</p>",
-        f"<p><strong>format_compliance is bounded above by "
-        f"{FORMAT_COMPLIANCE_CEILING:.2f}, not 1.00</strong> ({UPPER_BOUND_MARKER} "
-        f"{FORMAT_COMPLIANCE_CEILING:.2f}): the 30 EvalPlus tasks never populate "
-        "<code>parsed_answer</code> because they are scored by executing their tests, so 30 "
-        "of 100 tasks can never count as parseable. The spec 12.6 threshold is applied "
-        "against this bounded metric as measured, not against an unbounded 0-1 range.</p>",
-        "<h3>Measurement conditions and their limits</h3>",
-        "<p>Stated because a confident number with hidden conditions is the failure this "
-        "page exists to avoid.</p>",
-        "<ul>",
-        "<li>The llama-bench artifacts on disk were recorded with <code>-t 4</code> "
-        "(4 threads) and <code>-r 3</code> (3 repetitions), <code>-p 512 -n 128</code>, on "
-        "a machine with 7.4 GiB of RAM and no GPU offload (<code>-ngl 0</code>). Spec 5.7 "
-        "expected <code>-r 5</code>; the artifacts say 3, so the page reports what was "
-        "measured.</li>",
-        "<li><code>llama-bench --delay</code> defaults to 0, so there is "
-        "<strong>no cooldown between repetitions</strong>. Every repetition is averaged "
-        "and none is discarded, so any thermal drift between repetitions is uncontrolled "
-        "and folded into the mean.</li>",
-        "<li>Decode rates taken from the Standard-100 in-run panel are a "
-        "<strong>single-run average</strong> over that run's completed tasks, not a "
-        "repeated measurement; each speed cell names its source.</li>",
-        f"<li>Swap telemetry <strong>{'exists' if swap else 'is absent'}</strong>: "
-        f"{_swap_sentence(swap, fits)}</li>",
-        "</ul>",
-        "<h3>Reading rules</h3>",
-        "<p>Missing data renders as "
-        f"{MISSING}, never as 0. Failed, incomplete and unusable models remain visible and "
-        "labelled. Every score resolves to a source artifact through provenance in the "
-        "evidence store. This page is one self-contained file: no network, no CDN and no "
-        "external asset, so it opens from <code>file://</code>.</p>",
+        f'<svg class="pareto" viewBox="0 0 {width} {height}" width="{width}" '
+        f'height="{height}" role="img" aria-label="Quality index against decode tokens per '
+        f'second; each point labelled by speed source">',
+        f'<rect class="plot" x="{left}" y="{top}" width="{plot_w}" height="{plot_h}"/>',
+        f'<line class="axis" x1="{left}" y1="{top + plot_h}" x2="{left + plot_w}" '
+        f'y2="{top + plot_h}"/>',
+        f'<line class="axis" x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_h}"/>',
     ]
+    for value in (y0, y1):
+        parts.append(f'<text class="tick" x="{left - 6}" y="{sy(value) + 4:.2f}" '
+                     f'text-anchor="end">{value:.1f}</text>')
+    for value in (x0, x1):
+        parts.append(f'<text class="tick" x="{sx(value):.2f}" y="{top + plot_h + 18}" '
+                     f'text-anchor="middle">{value:.1f}</text>')
+    parts.append(f'<text class="axis-label" x="{left + plot_w / 2:.2f}" y="{height - 8}" '
+                 f'text-anchor="middle">Decode tokens/s (higher is better) — source '
+                 f"labelled per point</text>")
+    parts.append(f'<text class="axis-label" x="14" y="{top + plot_h / 2:.2f}" '
+                 f'transform="rotate(-90 14 {top + plot_h / 2:.2f})" text-anchor="middle">'
+                 f"Quality index (higher is better)</text>")
+    for item in points:
+        source = item.speed_source or "unlabelled"
+        state = "frontier" if item.model_key in frontier else "dominated"
+        summary = "Pareto-optimal" if item.model_key in frontier else "dominated"
+        title = _esc(f"{item.model_key} — quality index {item.quality_index:.2f}, "
+                     f"{item.decode_tokens_per_second:.2f} tokens/s "
+                     f"(source {source}); {summary}")
+        x, y = sx(item.decode_tokens_per_second), sy(item.quality_index)
+        if _pareto_shape(source) == "diamond":
+            parts.append(f'<polygon class="pt {state}" data-model="{_esc(item.model_key)}" '
+                         f'data-source="{_esc(source)}" points="{_diamond(x, y)}">'
+                         f"<title>{title}</title></polygon>")
+        else:
+            parts.append(f'<circle class="pt {state}" data-model="{_esc(item.model_key)}" '
+                         f'data-source="{_esc(source)}" cx="{x:.2f}" cy="{y:.2f}" '
+                         f'r="{POINT_RADIUS}"><title>{title}</title></circle>')
+    parts.append("</svg>")
     return "\n".join(parts)
+
+
+def resource_table(scores: list[score.ModelScore]) -> str:
+    """Return the resource-fit table, with the swap figure beside the fit flag (spec 5.7).
+
+    Peak RSS is measured non-swapped physical memory; the KV cache is not added because the
+    4096-token peak already includes it. ``elapsed_seconds`` is a resource record too (R18),
+    but it is a duration and is deliberately never read as memory or shown here.
+    """
+    header = "".join(
+        f"<th scope=\"col\">{_esc(title)}</th>"
+        for title in ("Model", "Peak RSS GiB", "Size GiB",
+                      f"Headroom vs {score.RAM_BUDGET_GIB:.1f} GiB", "Fits", "Swap observed"))
+    rows = "".join(_resource_row(item)
+                   for item in sorted(scores, key=lambda item: item.model_key))
+    note = (f'<p class="note">Peak RSS is the highest measured non-swapped physical memory '
+            f"(spec 5.7); it already includes the KV cache for the 4096-token runs, so the KV "
+            f"cache is not added again. Headroom is {score.RAM_BUDGET_GIB:.1f} GiB minus peak "
+            f"RSS; headroom below {HEADROOM_WARNING_GIB:.1f} GiB is flagged. Fits requires "
+            f"both limbs — peak RSS under {score.RAM_BUDGET_GIB:.1f} GiB and zero swap during "
+            f"the run — so where a positive headroom sits beside a failing fit, the swap "
+            f"figure beside it is the explanation.</p>")
+    return (note + '<div class="scroll"><table id="resource-table"><thead><tr>'
+            f"{header}</tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def reliability_table(scores: list[score.ModelScore],
+                      records: list[EvidenceRecord] | None = None) -> str:
+    """Return reliability grouped per source protocol, never blended (spec 12.5).
+
+    The app-generation panel shows loop-stops as ``N of M`` counts and the fraction as a
+    plain number: with five runs a rate moves in 20-point steps, so a percentage would claim
+    precision the sample does not carry. The Standard-100 panel shows format compliance
+    against all 100 tasks plus the per-``failure_type`` counts. Every model has a row in both
+    panels, so a model with no reliability data is shown explicitly rather than omitted.
+    ``records`` is optional: without it the app HTML rate and the failure counts are ``—``.
+    """
+    app_html = _records_by_metric(records, "app_html_complete_rate")
+    compliance = _records_by_metric(records, "format_compliance")
+    ordered = sorted(scores, key=lambda item: item.model_key)
+    app_rows = "".join(_reliability_app_row(item, app_html.get(item.model_key))
+                       for item in ordered)
+    standard_rows = "".join(_reliability_standard_row(item, compliance.get(item.model_key))
+                            for item in ordered)
+    count_header = "".join(
+        f"<th scope=\"col\">{_esc(title)}</th>"
+        for title in ("Model", "Loop-stops (count of runs)", "Loop-stop fraction",
+                      "App HTML complete"))
+    compliance_header = "".join(
+        f"<th scope=\"col\">{_esc(title)}</th>"
+        for title in ("Model", "Format compliance (of 100 tasks)", "Failure categories"))
+    return "\n".join((
+        f'<h3 class="proto">{_esc(APP_PROTOCOL)} panel — {APP_RUNS_PER_MODEL} runs per '
+        f"model</h3>",
+        '<p class="note">Loop-stops are shown as counts. With five runs a rate moves in '
+        "<strong>20-point steps</strong>, so the fraction column is a plain number, never a "
+        "confident percentage. Rows with no recorded run show an em dash.</p>",
+        '<div class="scroll"><table id="reliability-app-table"><thead><tr>'
+        f"{count_header}</tr></thead><tbody>{app_rows}</tbody></table></div>",
+        f'<h3 class="proto">{_esc(STANDARD_PROTOCOL)} panel — 100 tasks per model</h3>',
+        '<p class="note">Format compliance is the fraction of all 100 tasks that produced a '
+        "parseable answer, bounded above by 0.70 because the 30 EvalPlus tasks are scored by "
+        "executing their tests. Failure categories are the per-<code>failure_type</code> "
+        "counts recorded in the run.</p>",
+        '<div class="scroll"><table id="reliability-standard-table"><thead><tr>'
+        f"{compliance_header}</tr></thead><tbody>{standard_rows}</tbody></table></div>",
+    ))
+
+
+def provenance_table(records: list[EvidenceRecord] | None) -> str:
+    """Return one row per ``EvidenceRecord``: the page's own proof for criterion 4.
+
+    Each row carries model, axis, metric, value, n, protocol, source path and source date, so
+    every score on the page resolves to the artifact and date it came from. Rows are sorted
+    deterministically so the file stays byte-identical across runs.
+    """
+    if not records:
+        return ('<p class="note">No evidence records were supplied, so no score can be '
+                "traced to a source artifact here. Every score resolves to a source path and "
+                "date when the evidence store is passed to the renderer.</p>")
+    ordered = sorted(records, key=lambda record: (record.model_key, record.axis,
+                                                  record.metric, record.source_path,
+                                                  record.source_mtime))
+    header = "".join(
+        f"<th scope=\"col\">{_esc(title)}</th>"
+        for title in ("Model", "Axis", "Metric", "Value", "n", "Protocol", "Source path",
+                      "Source date"))
+    rows = "".join(_provenance_row(record) for record in ordered)
+    return (f'<p class="note">One row per evidence record. Selection is by '
+            f"<strong>metric name</strong>, never by position: a resource axis carries "
+            f"<code>peak_rss_gib</code>, <code>peak_swap_used_gib</code> and "
+            f"<code>elapsed_seconds</code>, and the elapsed figure is never read as RAM "
+            f"(R18).</p>"
+            f'<details class="prov"><summary>Show {len(ordered)} evidence records</summary>'
+            f'<div class="scroll"><table id="provenance-table"><thead><tr>{header}</tr>'
+            f"</thead><tbody>{rows}</tbody></table></div></details>")
 
 
 def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
                   findings: list[audit.AuditFinding], output_dir: Path,
-                  generated_at: str) -> tuple[Path, Path, Path, Path]:
-    """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``."""
+                  generated_at: str,
+                  records: list[EvidenceRecord] | None = None) -> tuple[Path, Path, Path,
+                                                                        Path]:
+    """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``.
+
+    Pass ``records`` so ``index.html`` can carry the provenance table that acceptance
+    criterion 4 requires; without it the page states provenance was not supplied.
+    """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     html_path = output_dir / "index.html"
     csv_path = output_dir / "scores.csv"
     json_path = output_dir / "scores.json"
     audit_path = output_dir / "audit.md"
-    html_path.write_text(render_html(scores, groups, findings, generated_at),
+    html_path.write_text(render_html(scores, groups, findings, generated_at, records),
                          encoding="utf-8")
     ranks = score.competition_rank(scores)
     clusters = _clusters(groups)
@@ -682,17 +725,6 @@ def _quant(label: str) -> str:
     return match.group(1) if match else MISSING
 
 
-def _swap_sentence(swap: list[float], fits: int) -> str:
-    if not swap:
-        return ("no run in this store recorded a swap figure, so the fits flag is unknown "
-                "rather than true.")
-    low, high = min(swap), max(swap)
-    return (f"every Standard-100 run records <code>peak_swap_used_gib</code>. The measured "
-            f"runs spilled between {low:.2f} and {high:.2f} GiB of swap, and {fits} of "
-            f"{len(swap)} models fit (peak RSS below {score.RAM_BUDGET_GIB:.1f} GiB and zero "
-            f"swap). Any swap activity flags the model as not fitting (spec 5.7).")
-
-
 def _row(ranks: dict[str, int], clusters: dict[str, tuple[str, int]],
          item: score.ModelScore) -> dict[str, object]:
     cluster = clusters.get(item.model_key) or (None, 0)
@@ -794,9 +826,175 @@ def _finding_order(finding: audit.AuditFinding) -> tuple[int, str, str, str]:
             finding.kind, finding.detail)
 
 
-def _percent(fraction: float) -> str:
-    return f"{fraction * 100:.0f}%"
-
-
 def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+def _axis_domain(values: list[float]) -> tuple[float, float]:
+    """Return a padded axis domain; a flat or single-valued axis is widened, never zero."""
+    low, high = min(values), max(values)
+    if high <= low:
+        return low - 1.0, high + 1.0
+    pad = (high - low) * 0.08
+    return low - pad, high + pad
+
+
+def _dominated(item: score.ModelScore, points: list[score.ModelScore]) -> bool:
+    """Return True when another plotted point is at least as fast and at least as good."""
+    for other in points:
+        if other is item:
+            continue
+        if (other.decode_tokens_per_second >= item.decode_tokens_per_second
+                and other.quality_index >= item.quality_index
+                and (other.decode_tokens_per_second > item.decode_tokens_per_second
+                     or other.quality_index > item.quality_index)):
+            return True
+    return False
+
+
+def _pareto_shape(source: str) -> str:
+    """A diamond marks Standard-100 in-run data; a circle marks everything else."""
+    return "diamond" if source == SPEED_SOURCE_IN_RUN else "circle"
+
+
+def _diamond(x: float, y: float, radius: float = POINT_RADIUS) -> str:
+    return " ".join(f"{px:.2f},{py:.2f}"
+                    for px, py in ((x, y - radius), (x + radius, y), (x, y + radius),
+                                   (x - radius, y)))
+
+
+def _pareto_note(scores: list[score.ModelScore]) -> str:
+    """Name every model that cannot be plotted, so none is silently omitted (spec 12.4)."""
+    missing: list[str] = []
+    for item in sorted(scores, key=lambda row: row.model_key):
+        if item.quality_index is None and item.decode_tokens_per_second is None:
+            missing.append(f"{item.model_key} (no quality index and no decode rate)")
+        elif item.quality_index is None:
+            missing.append(f"{item.model_key} (no quality index)")
+        elif item.decode_tokens_per_second is None:
+            missing.append(f"{item.model_key} (no decode rate)")
+    if not missing:
+        return ('<p class="note">Every model that carries a quality index and a decode rate '
+                "is plotted.</p>")
+    return ('<p class="note">Not plottable and named here rather than dropped: '
+            + "; ".join(_esc(entry) for entry in missing) + ".</p>")
+
+
+def _resource_row(item: score.ModelScore) -> str:
+    attribute = ' class="nofit-row"' if item.fits is False else ""
+    cells = [
+        _td("model", _esc(item.model_key)),
+        _td("rss", _number_cell(item.peak_rss_gib), item.peak_rss_gib),
+        _td("size", _number_cell(item.size_gib), item.size_gib),
+        _td("headroom", _headroom_cell(item), item.headroom_gib),
+        _td("fits", _fits_cell(item), item.fits),
+        _td("swap", _swap_cell(item), item.peak_swap_used_gib),
+    ]
+    return f'<tr data-model="{_esc(item.model_key)}"{attribute}>' + "".join(cells) + "</tr>"
+
+
+def _headroom_cell(item: score.ModelScore) -> str:
+    if item.headroom_gib is None:
+        return MISSING
+    cell = f"{item.headroom_gib:.2f}"
+    if item.headroom_gib < HEADROOM_WARNING_GIB:
+        cell += (f' <span class="badge tight" title="headroom below '
+                 f'{HEADROOM_WARNING_GIB:.1f} GiB">tight</span>')
+    return cell
+
+
+def _fits_cell(item: score.ModelScore) -> str:
+    """Return the fit flag, with the failing limb spelled out when a model does not fit."""
+    if item.fits is None:
+        return f'{MISSING} <span class="n">not measured</span>'
+    if item.fits:
+        return f'<span class="fit yes">{FITS_YES}</span>'
+    reasons = []
+    if item.peak_swap_used_gib is not None and item.peak_swap_used_gib > 0:
+        reasons.append(f"swap spilled {item.peak_swap_used_gib:.2f} GiB")
+    if item.peak_rss_gib is not None and item.peak_rss_gib >= score.RAM_BUDGET_GIB:
+        reasons.append(f"peak RSS {item.peak_rss_gib:.2f} GiB \u2265 "
+                       f"{score.RAM_BUDGET_GIB:.1f} GiB")
+    detail = f' \u2014 <span class="n">{_esc("; ".join(reasons))}</span>' if reasons else ""
+    return f'<span class="fit no">{FITS_NO}</span>{detail}'
+
+
+def _swap_cell(item: score.ModelScore) -> str:
+    if item.peak_swap_used_gib is None:
+        return MISSING
+    cell = f"{item.peak_swap_used_gib:.2f}"
+    if item.peak_swap_used_gib > 0:
+        cell += ' <span class="badge swap">spilled</span>'
+    return cell
+
+
+def _records_by_metric(records: list[EvidenceRecord] | None, metric: str
+                       ) -> dict[str, EvidenceRecord]:
+    found: dict[str, EvidenceRecord] = {}
+    for record in records or []:
+        if record.metric == metric:
+            found.setdefault(record.model_key, record)
+    return found
+
+
+def _loop_denominator(counts: str | None) -> int | None:
+    match = re.search(r"of\s+(\d+)", counts or "")
+    return int(match.group(1)) if match else None
+
+
+def _reliability_app_row(item: score.ModelScore,
+                         html_record: EvidenceRecord | None = None) -> str:
+    counts = item.loop_stop_counts or MISSING
+    if item.loop_stop_rate is None:
+        fraction = MISSING
+    else:
+        denominator = _loop_denominator(item.loop_stop_counts)
+        note = f"n={denominator}; 20-point steps" if denominator else "20-point steps"
+        fraction = f'{item.loop_stop_rate:.2f} <span class="n">{_esc(note)}</span>'
+    complete = (f"{html_record.value:.2f}"
+                if html_record is not None and html_record.value is not None else MISSING)
+    cells = [
+        _td("model", _esc(item.model_key)),
+        _td("loop_counts", _esc(counts)),
+        _td("loop_fraction", fraction, item.loop_stop_rate),
+        _td("html_complete", complete,
+            html_record.value if html_record is not None else None),
+    ]
+    return f'<tr data-model="{_esc(item.model_key)}">' + "".join(cells) + "</tr>"
+
+
+def _reliability_standard_row(item: score.ModelScore,
+                              record: EvidenceRecord | None = None) -> str:
+    compliance = (f"{item.format_compliance:.2f}"
+                  if item.format_compliance is not None else MISSING)
+    failures = (record.notes or MISSING) if record is not None else MISSING
+    cells = [
+        _td("model", _esc(item.model_key)),
+        _td("compliance", compliance, item.format_compliance),
+        _td("failures", _esc(failures)),
+    ]
+    return f'<tr data-model="{_esc(item.model_key)}">' + "".join(cells) + "</tr>"
+
+
+def _provenance_row(record: EvidenceRecord) -> str:
+    protocol_title = f"{record.protocol} {record.protocol_version}".strip()
+    cells = [
+        _td("model", _esc(record.model_key)),
+        _td("axis", _esc(record.axis)),
+        _td("metric", _esc(record.metric)),
+        _td("value", _format_metric_value(record), record.value),
+        _td("n", _esc(record.n) if record.n is not None else MISSING, record.n),
+        _td("protocol",
+            f'<span title="{_esc(protocol_title)}">{_esc(record.protocol)}</span>'),
+        _td("source-path", f"<code>{_esc(record.source_path)}</code>"),
+        _td("source-date", _esc(record.source_mtime)),
+    ]
+    return f'<tr data-model="{_esc(record.model_key)}">' + "".join(cells) + "</tr>"
+
+
+def _format_metric_value(record: EvidenceRecord) -> str:
+    if record.value is None:
+        return MISSING
+    if record.unit == "count":
+        return str(int(record.value))
+    return f"{record.value:.2f}"

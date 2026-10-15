@@ -1,0 +1,65 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+from dashboard import evidence, render_methodology, score
+
+_SOURCE = "results/standard-100-v1/all-models-20261005/summary.json"
+_MTIME = "2026-10-15T00:00:00+00:00"
+
+
+def _record(model_key, axis, metric, value, notes=""):
+    return evidence.EvidenceRecord(
+        model_key=model_key, model_label=f"{model_key}.gguf", model_file=f"{model_key}.gguf",
+        model_path=None, axis=axis, metric=metric, value=value, unit="",
+        correct=None, n=None, num_choices=None, protocol="standard-100-v1",
+        protocol_version="v1", comparable_group="standard-100-v1",
+        source_path=_SOURCE, source_mtime=_MTIME, installed=False, notes=notes)
+
+
+def _block(records):
+    return render_methodology.methodology_block(score.score_models(records))
+
+
+class MethodologyModuleTests(unittest.TestCase):
+    def test_swap_sentence_reports_the_measured_range_and_fit_count(self):
+        # two models each spilled swap, so neither fits and the range comes from the data
+        records = [_record("a", "resource", "peak_rss_gib", 3.0),
+                   _record("a", "resource", "peak_swap_used_gib", 1.5),
+                   _record("b", "resource", "peak_rss_gib", 4.0),
+                   _record("b", "resource", "peak_swap_used_gib", 2.5)]
+        text = _block(records)
+        self.assertIn("between 1.50 and 2.50 GiB of swap", text)
+        self.assertIn("0 of 2 models fit", text)
+        self.assertIn("exists", text)
+
+    def test_swap_sentence_states_absence_rather_than_claiming_a_fit(self):
+        text = _block([_record("a", "quality", "evalplus", 70.0)])
+        self.assertIn("no run in this store recorded a swap figure", text)
+        self.assertIn("unknown rather than true", text)
+        self.assertIn("is absent", text)
+
+    def test_states_every_binding_claim_the_views_rely_on(self):
+        records = [_record("a", "quality", "evalplus", 70.0),
+                   _record("a", "resource", "peak_rss_gib", 3.0),
+                   _record("a", "resource", "peak_swap_used_gib", 0.0)]
+        text = _block(records).lower()
+        for phrase in ("num_choices", "0.70", "no quality+speed composite",
+                       "95% half-width", "not a standard error",
+                       "labelled with its speed source", "12.4",
+                       "20-point steps", "acceptance criterion 4",
+                       "kv cache is already inside", "7.4 gib"):
+            self.assertIn(phrase, text, phrase)
+
+    def test_the_half_width_is_never_labelled_a_standard_error_as_a_column(self):
+        text = _block([_record("a", "quality", "evalplus", 70.0)])
+        self.assertIn("quality_index_se is a 95% half-width", text)
+
+    def test_methodology_is_deterministic(self):
+        records = [_record("a", "quality", "evalplus", 70.0)]
+        self.assertEqual(_block(records), _block(records))
+
+
+if __name__ == "__main__":
+    unittest.main()
