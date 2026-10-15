@@ -32,7 +32,7 @@ import math
 import re
 from pathlib import Path
 
-from . import audit, score
+from . import audit, score, stats
 
 MISSING = "\u2014"
 TIED_MARKER = "\u2248"
@@ -45,6 +45,7 @@ CATEGORY_COLUMNS: tuple[tuple[str, str], ...] = (
     ("knowledge", "Knowledge (MCQ)"),
     ("practical", "Practical"),
 )
+_CATEGORY_AXIS: dict[str, str] = {"coder": "evalplus", "reasoner": "gsm8k"}
 AXIS_TITLES: tuple[tuple[str, str], ...] = (
     ("coder", "Best coder"),
     ("reasoner", "Best reasoner"),
@@ -65,6 +66,7 @@ _PERCENT_PLACES = 2
 CSV_FIELDS: tuple[str, ...] = (
     "model_key", "model_label", "quant", "installed", "size_gib", "quality_index",
     "quality_index_half_width_95", "contributing_categories", "is_partial",
+    "low_power", "low_power_categories",
     "coding", "coding_n", "math", "math_n", "knowledge_mcq", "knowledge_mcq_n",
     "practical", "practical_n", "display_rank", "tie_group", "tie_group_size",
     "tied_with_count", "tied_with", "decode_tokens_per_second", "speed_source",
@@ -91,9 +93,10 @@ overflow-x:auto;max-width:90ch}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 .scroll{overflow-x:auto}
 th,td{padding:.4rem .45rem;border-bottom:1px solid #e5e7e9;text-align:right;vertical-align:top}
-th{position:sticky;top:0;background:#f4f6f7;z-index:1;font-size:.78rem;cursor:pointer;
-white-space:nowrap}
-th:hover{background:#e8ebed}
+th{position:sticky;top:0;background:#f4f6f7;z-index:1;font-size:.78rem;white-space:nowrap}
+#quality-table th{cursor:pointer}
+#quality-table th:hover{background:#e8ebed}
+#quality-table th:focus-visible{outline:2px solid #2874a6;outline-offset:-2px}
 td[data-col="model"],th[data-col="model"],td[data-col="ties"],th[data-col="ties"],
 td[data-col="quant"],th[data-col="quant"]{text-align:left}
 #audit-table th,#audit-table td{text-align:left}
@@ -104,6 +107,8 @@ td[data-col="model"]{min-width:13rem;white-space:normal}
 white-space:nowrap}
 .badge.partial{background:#fef5e7;color:#9c640c;border:1px solid #f5cba7}
 .badge.unusable{background:#fdedec;color:#922b21;border:1px solid #f1948a}
+.badge.notinstalled{background:#eceff1;color:#455a64;border:1px solid #b0bec5}
+.badge.lowpower{background:#eaf2f8;color:#21618c;border:1px solid #a9cce3}
 .unusable-row td[data-col="model"]{border-left:3px solid #e74c3c}
 .partial-row td[data-col="index"]{background:#fffaf0}
 .tied{color:#1a5276;font-weight:600}
@@ -122,12 +127,15 @@ section{margin-bottom:.6rem}
 
 _JS = """
 document.querySelectorAll('#quality-table th').forEach((h, i) => {
-  h.title = 'Click to sort';
-  h.addEventListener('click', () => {
+  h.title = 'Click, or focus and press Enter, to sort';
+  h.tabIndex = 0;
+  const sort = () => {
     const body = document.querySelector('#quality-table tbody');
     const rows = [...body.rows];
     const asc = h.dataset.dir !== 'asc';
+    document.querySelectorAll('#quality-table th').forEach(o => o.removeAttribute('aria-sort'));
     h.dataset.dir = asc ? 'asc' : 'desc';
+    h.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
     rows.sort((x, y) => {
       const a = x.cells[i].dataset.sort ?? x.cells[i].textContent.trim();
       const c = y.cells[i].dataset.sort ?? y.cells[i].textContent.trim();
@@ -135,12 +143,19 @@ document.querySelectorAll('#quality-table th').forEach((h, i) => {
       if (a === '' || c === '') { value = a.localeCompare(c); }
       else {
         const left = Number(a), right = Number(c);
-        value = Number.isFinite(left) && Number.isFinite(right) && a !== '—' && c !== '—'
+        value = Number.isFinite(left) && Number.isFinite(right)
           ? left - right : a.localeCompare(c);
       }
       return asc ? value : -value;
     });
     rows.forEach(row => body.appendChild(row));
+  };
+  h.addEventListener('click', sort);
+  h.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      sort();
+    }
   });
 });
 """
@@ -219,13 +234,14 @@ def quality_table(scores: list[score.ModelScore], groups: list[list[str]]) -> st
     ranks = score.competition_rank(scores)
     clusters = _clusters(groups)
     header = "".join(
-        f'<th data-col="{column}">{_esc(title)}</th>'
+        f'<th data-col="{column}" tabindex="0" scope="col">{_esc(title)}</th>'
         for column, title in (
             ("model", "Model"), ("quant", "Quant"), ("size", "Size GiB"),
             ("index", "Quality index"), ("evalplus", "Coding"),
             ("gsm8k", "Math reasoning"), ("knowledge", "Knowledge (MCQ)"),
             ("practical", "Practical"), ("rank", "Rank (display order)"),
-            ("group", "Tie group (cluster)"), ("ties", "Tied with (pairwise)"),
+            ("group", "Display cluster (connected component)"),
+            ("ties", "Tied with (pairwise)"),
         ))
     rows = "".join(_quality_row(item, ranks.get(item.model_key), clusters)
                    for item in _ordered(scores))
@@ -249,7 +265,8 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         "baseline, so norm = raw \u00d7 100 (spec 5.2). The index is the mean of the five "
         "chance-corrected components, with ARC-Challenge and HellaSwag weighted "
         "separately; the Knowledge (MCQ) column groups those two components for reading, "
-        "so the four displayed category columns do not themselves average to the index.</p>",
+        "so the four displayed category columns do not themselves average to the index. "
+        "Each index cell reports how many of the five categories contributed to it.</p>",
         "<p><strong>Instruction-following is omitted because no data source exists</strong> "
         "for it: Phase 5 holds only 2-4 models on the current task set, the rest on an "
         "incompatible version, so spec 12.2 excludes it from the index. It is left out "
@@ -263,12 +280,19 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         "<p><strong>The tie claim is pairwise</strong> (spec 12.7): two models are tied "
         "when their index intervals overlap <em>or</em> any shared category's intervals "
         "overlap. The <em>Tied with</em> column lists exactly the models mutually tied "
-        "with that row. The <em>Tie group</em> column is a connected component used for "
-        "display grouping only: membership is not a claim that every member is tied to "
-        "every other. The <em>Rank</em> column is a display ordinal computed once over "
-        "the full model set, labelled as such, and is never the tie claim.</p>",
-        f"<p>Subsets below n={score.LOW_POWER_N} are marked low power: they cannot "
-        "resolve differences under about 18 percentage points.</p>",
+        "with that row, and a recommendation card splits the same set into the models tied "
+        "on that axis and those tied only on the index or another category. The "
+        "<em>Display cluster</em> column is a connected component: rows that share a "
+        "cluster are chained by overlapping intervals, and rows in one cluster can carry "
+        "different ranks, so cluster membership is display grouping only and is not a "
+        "claim that every member is tied to every other. The <em>Rank</em> column is a "
+        "display ordinal computed once over the full model set, labelled as such, and is "
+        "never the tie claim.</p>",
+        f"<p>Subsets below n={score.LOW_POWER_N} are marked low power: a \"low power\" "
+        "badge is rendered in the affected score cells, and the affected categories are "
+        "listed in the CSV as <code>low_power_categories</code>. Such a sample cannot "
+        "resolve differences under about 18 percentage points, so it is never presented "
+        "as an ordinary measurement.</p>",
         "<h3>No blended quality+speed headline (spec 5.4)</h3>",
         "<p>No accepted composite of quality and speed exists in the field, so quality, "
         "speed, fit and size are separate axes on this page. No quality+speed composite is "
@@ -347,8 +371,10 @@ def _axis_card(axis: str, title: str, pool: list[score.ModelScore], value_of,
 
     ``value_of`` returns ``(value, cell_html)``. ``tie_claim`` selects what "also
     indistinguishable" means: on the quality axes it is the winner's pairwise ``tied_with``
-    (spec 12.7's tie claim); on the speed and size axes it is an exact equality on the axis
-    value, because the index-level tie relation says nothing about those axes.
+    (spec 12.7's tie claim), split into the models whose intervals on **this axis** overlap
+    the winner's and those tied only on the index or another category; on the speed and size
+    axes it is an exact equality on the axis value, because the index-level tie relation says
+    nothing about those axes.
     """
     eligible = [(item, value_of(item)[0]) for item in pool]
     eligible = [(item, value) for item, value in eligible if value is not None]
@@ -356,32 +382,64 @@ def _axis_card(axis: str, title: str, pool: list[score.ModelScore], value_of,
         return _card(axis, title, '<p class="empty">No installed, usable model has a '
                                   "measurement for this axis.</p>")
     best = (max if prefer_high else min)(value for _, value in eligible)
-    winners = sorted((item for item, value in eligible if value == best), key=_tiebreak)
-    winner = winners[0]
-    body = [f'<p class="winner"><span class="tw winner">{_esc(winner.model_key)}</span> — '
-            f"{value_of(winner)[1]}</p>"]
+    leaders = sorted((item for item, value in eligible if value == best), key=_tiebreak)
+    winner = leaders[0]
+    leader_names = ", ".join(f'<span class="tw winner">{_esc(item.model_key)}</span>'
+                             for item in leaders)
+    exact = " (exact tie on this axis)" if len(leaders) > 1 else ""
+    body = [f'<p class="winner">{leader_names} — {value_of(winner)[1]}{exact}</p>']
     if not tie_claim:
-        if len(winners) > 1:
-            others = ", ".join(f'<span class="tw">{_esc(item.model_key)}</span>'
-                               for item in winners[1:])
-            body.append(f'<p class="ties">Exactly tied on this axis: {others}.</p>')
         return _card(axis, title, "".join(body))
-    ties = [item for item in pool if item.model_key in winner.tied_with]
-    if ties:
-        ordered = (sorted(ties, key=_tiebreak) if len(winner.tied_with) > 3
-                   else sorted(ties, key=lambda item: item.model_key))
-        names = ", ".join(f'<span class="tw">{_esc(item.model_key)}</span>'
-                          for item in ordered)
-        claim = f" {TIEBREAK_NOTE}" if len(winner.tied_with) > 3 else ""
-        hidden = len(winner.tied_with) - len(ties)
-        extra = ""
-        if hidden > 0:
-            extra = (f" Of the winner's {len(winner.tied_with)} pairwise ties, {hidden} "
-                     f"are not eligible here (not installed or flagged unusable) and are "
-                     f"shown in the quality table.")
-        body.append(f'<p class="ties">Statistically indistinguishable from the winner: '
-                    f"{names}.{claim}{extra}</p>")
+    leader_keys = {item.model_key for item in leaders}
+    ties = [item for item in pool
+            if item.model_key in winner.tied_with and item.model_key not in leader_keys]
+    on_axis = [item for item in ties if _axis_tied(item, winner, axis)]
+    on_axis_keys = {item.model_key for item in on_axis}
+    off_axis = [item for item in ties if item.model_key not in on_axis_keys]
+    if on_axis:
+        body.append(f'<p class="ties">Statistically indistinguishable from the winner — '
+                    f"the tie is an overlap of 95% intervals on this axis "
+                    f"(spec 12.7): {_names(on_axis, winner)}.</p>")
+    if off_axis:
+        body.append(f'<p class="ties">Also indistinguishable from the winner, tied on the '
+                    f"index or another category rather than this axis: "
+                    f"{_names(off_axis, winner)}.</p>")
+    tail = []
+    if len(winner.tied_with) > 3:
+        tail.append(TIEBREAK_NOTE)
+    hidden = len(winner.tied_with) - len(ties) - len(leaders) + 1
+    if hidden > 0:
+        tail.append(f"Of the winner's {len(winner.tied_with)} pairwise ties, {hidden} are not "
+                    f"eligible here (not installed or flagged unusable) and are shown in the "
+                    f"quality table.")
+    if tail:
+        body.append(f'<p class="ties">{" ".join(tail)}</p>')
     return _card(axis, title, "".join(body))
+
+
+def _names(items: list[score.ModelScore], winner: score.ModelScore) -> str:
+    """Return the model keys as inline spans, in tiebreak order for large sets."""
+    ordered = (sorted(items, key=_tiebreak) if len(winner.tied_with) > 3
+               else sorted(items, key=lambda item: item.model_key))
+    return ", ".join(f'<span class="tw">{_esc(item.model_key)}</span>' for item in ordered)
+
+
+def _axis_tied(first: score.ModelScore, second: score.ModelScore, axis: str) -> bool:
+    """Return True when the two models' intervals on ``axis`` overlap.
+
+    ``axis`` is a quality axis key (``coder``/``reasoner``/``knowledge``); speed and size
+    axes do not use the tie claim.
+    """
+    return any(stats.intervals_overlap(left, right)
+               for left in _axis_intervals(first, axis)
+               for right in _axis_intervals(second, axis))
+
+
+def _axis_intervals(item: score.ModelScore, axis: str) -> list[tuple[float, float]]:
+    names = KNOWLEDGE_CATEGORIES if axis == "knowledge" else (_CATEGORY_AXIS[axis],)
+    return [item.categories[name].interval for name in names
+            if item.categories.get(name) is not None
+            and item.categories[name].interval is not None]
 
 
 def _coder_value(item: score.ModelScore) -> tuple[float | None, str]:
@@ -469,7 +527,7 @@ def _model_cell(item: score.ModelScore) -> str:
         parts.append(f'<br><span class="badge unusable">unusable</span>'
                      f'<span class="n">{reason}</span>')
     if not item.installed:
-        parts.append('<br><span class="badge partial">not installed</span>')
+        parts.append('<br><span class="badge notinstalled">not installed</span>')
     if item.quality_index is None:
         parts.append('<br><span class="n">not measured</span>')
     return "".join(parts)
@@ -483,10 +541,25 @@ def _cell_html(item: score.ModelScore, name: str) -> str:
     category = item.categories.get(name)
     if category is None or category.score is None:
         if category is not None and category.n is not None:
-            return f'{MISSING} <span class="n">n={category.n}</span>'
+            marker = _low_power(category.n, category.notes)
+            return f'{MISSING} <span class="n">n={category.n}</span>{marker}'
         return MISSING
     suffix = "" if category.n is None else f' <span class="n">n={category.n}</span>'
-    return f"{category.score:.2f}{suffix}"
+    return f"{category.score:.2f}{suffix}{_low_power(category.n, category.notes)}"
+
+
+def _low_power(n: int | None, notes: str) -> str:
+    """Return the low-power marker for a sample below ``score.LOW_POWER_N``, else "".
+
+    ``score._category`` already computes the caveat into ``CategoryScore.notes``; rendering
+    it here is what makes the methodology's claim that such cells are marked true. An n=25
+    cell cannot resolve differences under about 18 percentage points, so it must never look
+    like an ordinary measurement.
+    """
+    if n is None or n >= score.LOW_POWER_N:
+        return ""
+    title = _esc(notes or score.LOW_POWER_NOTE)
+    return f' <span class="badge lowpower" title="{title}">low power</span>'
 
 
 def _cell_value(item: score.ModelScore, name: str) -> float | None:
@@ -511,7 +584,11 @@ def _knowledge(item: score.ModelScore) -> tuple[float | None, str]:
     components = " + ".join(f"{_category_title(name)} n={item.categories[name].n}"
                             for name in present)
     n = sum(item.categories[name].n or 0 for name in present)
-    return value, (f'{value:.2f} <span class="n" title="{_esc(components)}">n={n}</span>')
+    low_power = min((item.categories[name].n for name in present
+                     if item.categories[name].n is not None), default=None)
+    marker = _low_power(low_power, score.LOW_POWER_NOTE)
+    return value, (f'{value:.2f} <span class="n" title="{_esc(components)}">n={n}</span>'
+                   f"{marker}")
 
 
 def _knowledge_html(item: score.ModelScore) -> str:
@@ -526,15 +603,24 @@ def _contributing(item: score.ModelScore) -> int:
     return sum(1 for category in item.categories.values() if category.score is not None)
 
 
+def _low_power_categories(item: score.ModelScore) -> list[str]:
+    """Return the sorted category names whose sample is below ``score.LOW_POWER_N``."""
+    return sorted(name for name, category in item.categories.items()
+                  if category.score is not None
+                  and category.n is not None and category.n < score.LOW_POWER_N)
+
+
 def _index_cell(item: score.ModelScore, contributing: int) -> str:
     if item.quality_index is None:
         return MISSING
+    total = len(score.INDEX_CATEGORIES)
     parts = [f"{item.quality_index:.2f}"]
     if item.quality_index_se is not None:
         parts.append(f'<span class="ci">\u00b1 {item.quality_index_se:.2f}</span>')
+    parts.append(f'<span class="n">n={contributing} of {total} categories</span>')
     if item.is_partial:
         parts.append(f'<span class="badge partial">partial ({contributing} of '
-                     f"{len(score.INDEX_CATEGORIES)} categories)</span>")
+                     f"{total} categories)</span>")
     return " ".join(parts)
 
 
@@ -621,6 +707,8 @@ def _row(ranks: dict[str, int], clusters: dict[str, tuple[str, int]],
         "quality_index_half_width_95": item.quality_index_se,
         "contributing_categories": _contributing(item),
         "is_partial": item.is_partial,
+        "low_power": bool(_low_power_categories(item)),
+        "low_power_categories": "|".join(_low_power_categories(item)),
         "coding": _cell_value(item, "evalplus"),
         "coding_n": _category_n(item, "evalplus"),
         "math": _cell_value(item, "gsm8k"),

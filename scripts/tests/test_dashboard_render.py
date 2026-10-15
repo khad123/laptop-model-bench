@@ -1,3 +1,5 @@
+import atexit
+import html
 import re
 import sys
 import tempfile
@@ -10,6 +12,7 @@ from dashboard import audit, evidence, render, score
 
 _ROOT = Path(__file__).parents[2]
 _TMP = tempfile.TemporaryDirectory()
+atexit.register(_TMP.cleanup)
 _GENERATED_AT = "2026-10-15T04:00:00+00:00"
 _OTHER_GENERATED_AT = "2026-10-15T05:30:00+00:00"
 _SOURCE = "results/standard-100-v1/all-models-20261005/summary.json"
@@ -91,6 +94,11 @@ def _text(fragment):
     return re.sub(r"<[^>]+>", " ", fragment or "").strip()
 
 
+def _cell_value(scores, model_key, category):
+    item = next(score_row for score_row in scores if score_row.model_key == model_key)
+    return item.categories[category].score
+
+
 def _card(markup, axis):
     match = re.search(r'<article class="card" data-axis="%s">(.*?)</article>' % axis,
                       markup, re.S)
@@ -134,16 +142,35 @@ class ShellTests(unittest.TestCase):
 
 class QualityTableTests(unittest.TestCase):
     def test_tied_models_share_a_visible_tie_marker(self):
-        # MiniCPM5-2B 21/30 and Phi-4-mini 21/30 are a genuine tie at n=30
-        records = (_model("minicpm5-2b-q4_k_m", _FULL)
-                   + _model("microsoft_phi-4-mini-instruct-q4_k_m", _FULL))
-        markup, _, _ = _render(records)
-        first = _text(_cell(markup, "minicpm5-2b-q4_k_m", "rank"))
-        second = _text(_cell(markup, "microsoft_phi-4-mini-instruct-q4_k_m", "rank"))
-        self.assertEqual(first, second)
-        self.assertIn(render.TIED_MARKER, first)
+        # MiniCPM5-2B 21/30 and Phi-4-mini 21/30 share EvalPlus exactly but are otherwise
+        # different models, so a shared rank cannot be an artifact of identical rows
+        first = {"evalplus": (21, 30), "gsm8k": (22, 25), "arc_challenge": (15, 20),
+                 "hellaswag": (12, 15), "practical": (8, 10)}
+        second = {"evalplus": (21, 30), "gsm8k": (8, 25), "arc_challenge": (10, 20),
+                  "hellaswag": (6, 15), "practical": (5, 10)}
+        records = (_model("minicpm5-2b-q4_k_m", first)
+                   + _model("microsoft_phi-4-mini-instruct-q4_k_m", second))
+        markup, scores, _ = _render(records)
+        self.assertNotEqual(_cell_value(scores, "minicpm5-2b-q4_k_m", "gsm8k"),
+                            _cell_value(scores, "microsoft_phi-4-mini-instruct-q4_k_m",
+                                        "gsm8k"))
+        first_rank = _text(_cell(markup, "minicpm5-2b-q4_k_m", "rank"))
+        second_rank = _text(_cell(markup, "microsoft_phi-4-mini-instruct-q4_k_m", "rank"))
+        self.assertEqual(first_rank, second_rank)
+        self.assertIn(render.TIED_MARKER, first_rank)
         self.assertIn("microsoft_phi-4-mini-instruct-q4_k_m",
                       _cell(markup, "minicpm5-2b-q4_k_m", "ties"))
+
+    def test_low_power_samples_are_marked_in_the_cell(self):
+        # the reasoner card rides an n=25 sample: the cell must never look ordinary
+        markup, _, _ = _render(_model("small", {"evalplus": (21, 30), "gsm8k": (20, 25)}))
+        self.assertIn("badge lowpower", _cell(markup, "small", "gsm8k"))
+        self.assertIn(html.escape(score.LOW_POWER_NOTE), _cell(markup, "small", "gsm8k"))
+        self.assertNotIn("badge lowpower", _cell(markup, "small", "evalplus"))
+
+    def test_grouped_knowledge_cell_carries_the_low_power_caveat(self):
+        markup, _, _ = _render(_model("a", _FULL))
+        self.assertIn("badge lowpower", _cell(markup, "a", "knowledge"))
 
     def test_every_score_cell_shows_its_n(self):
         markup, scores, _ = _render(_model("a", _FULL))
@@ -153,6 +180,10 @@ class QualityTableTests(unittest.TestCase):
         # the grouped Knowledge (MCQ) cell keeps each component's own n
         self.assertIn("ARC-Challenge n=20", _cell(markup, "a", "knowledge"))
         self.assertIn("HellaSwag n=15", _cell(markup, "a", "knowledge"))
+
+    def test_index_cell_reports_the_contributing_categories(self):
+        markup, _, _ = _render(_model("whole", _FULL))
+        self.assertIn("n=5 of 5 categories", _cell(markup, "whole", "index"))
 
     def test_missing_value_renders_as_an_em_dash_not_zero(self):
         categories = {name: counts for name, counts in _FULL.items() if name != "practical"}
@@ -187,7 +218,42 @@ class QualityTableTests(unittest.TestCase):
         whole = _cell(markup, "whole", "index")
         self.assertIn("badge partial", partial)
         self.assertIn("partial (4 of 5 categories)", partial)
+        self.assertIn("n=4 of 5 categories", partial)
         self.assertNotIn("partial", whole)
+
+    def test_not_installed_has_its_own_badge_class(self):
+        categories = {name: counts for name, counts in _FULL.items() if name != "practical"}
+        markup, _, _ = _render(_model("gone", _FULL, installed=False)
+                               + _model("partial", categories))
+        gone = _row(markup, "gone")
+        self.assertIn("badge notinstalled", gone)
+        self.assertNotIn("badge partial", gone)
+        self.assertIn("badge partial", _row(markup, "partial"))
+
+    def test_only_the_quality_table_headers_are_marked_interactive(self):
+        findings = [audit.AuditFinding(severity="high", model_key="m",
+                                       kind="incomplete_run", detail="d")]
+        markup, _, _ = _render(_model("a", _FULL), findings=findings)
+        headers = markup.split('<table id="quality-table">')[1].split("</thead>")[0]
+        self.assertEqual(headers.count('tabindex="0"'), 11)
+        audit_headers = markup.split('<table id="audit-table">')[1].split("</thead>")[0]
+        self.assertNotIn("tabindex", audit_headers)
+        self.assertIn("#quality-table th{cursor:pointer}", markup)
+        self.assertNotIn("font-size:.78rem;cursor:pointer", markup)
+
+    def test_interpolated_values_are_escaped(self):
+        key = "<img src=x onerror=alert(1)>"
+        label = "\"><script>alert(2)</script>.gguf"
+        findings = [audit.AuditFinding(severity="high", model_key=key, kind="incomplete_run",
+                                       detail="<script>alert(3)</script>")]
+        markup, _, _ = _render([_quality(key, "evalplus", 21, 30, label=label)],
+                               findings=findings)
+        self.assertNotIn("<img src=x", markup)
+        self.assertNotIn("<script>alert", markup)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", markup)
+        self.assertIn("&lt;script&gt;alert(3)&lt;/script&gt;", markup)
+        self.assertEqual(markup.count("<script"), 1)
+        self.assertNotIn("http://", markup)
 
     def test_size_and_quant_are_rendered_from_the_model_file(self):
         markup, _, _ = _render(_model("minicpm5-2b-q4_k_m", _FULL))
@@ -286,6 +352,14 @@ class MethodologyTests(unittest.TestCase):
         self.assertIn("cooldown", self.markup)
         self.assertIn("threads", self.markup)
 
+    def test_states_that_low_power_cells_are_marked(self):
+        self.assertIn("low power", self.markup)
+        self.assertIn("low_power_categories", self.markup)
+
+    def test_names_the_display_cluster_column_without_claiming_a_tie(self):
+        self.assertIn("Display cluster", self.markup)
+        self.assertIn("display grouping only", self.markup)
+
     def test_never_labels_the_half_width_a_standard_error(self):
         self.assertIn("95% half-width", self.markup)
         header = re.search(r"<thead><tr>(.*?)</tr></thead>", self.markup, re.S).group(1)
@@ -344,6 +418,24 @@ class OutputTests(unittest.TestCase):
         self.assertIsNone(models["unmeasured"]["quality_index"])
         self.assertEqual(payload["generated_at"], _GENERATED_AT)
 
+    def test_csv_carries_the_low_power_caveat(self):
+        records = (_model("small", {"gsm8k": (20, 25)})
+                   + _model("large", {"gsm8k": (24, 30)}))
+        scores = score.score_models(records)
+        groups = score.tie_groups(scores)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = render.write_outputs(scores, groups, [], Path(tmp), _GENERATED_AT)
+            rows = paths[1].read_text(encoding="utf-8").splitlines()
+        header = rows[0].split(",")
+        low = header.index("low_power_categories")
+        contributing = header.index("contributing_categories")
+        small = next(row for row in rows if row.startswith("small,")).split(",")
+        large = next(row for row in rows if row.startswith("large,")).split(",")
+        self.assertEqual(small[low], "gsm8k")
+        self.assertEqual(small[contributing], "1")
+        self.assertEqual(large[low], "")
+        self.assertEqual(large[contributing], "1")
+
     def test_outputs_are_deterministic(self):
         with tempfile.TemporaryDirectory() as first:
             with tempfile.TemporaryDirectory() as second:
@@ -365,6 +457,7 @@ _STANDARD100_SUMMARY = (_ROOT / "results" / "standard-100-v1" / "all-models-2026
 class RealArtifactRenderTests(unittest.TestCase):
     MINICPM = "minicpm5-2b-q4_k_m"
     PHI = "microsoft_phi-4-mini-instruct-q4_k_m"
+    NANBEIGE = "nanbeige4.2-3b-q4_k_m"
 
     @classmethod
     def setUpClass(cls):
@@ -388,10 +481,30 @@ class RealArtifactRenderTests(unittest.TestCase):
     def test_evalplus_tie_is_not_two_distinct_ranks(self):
         self.assertEqual(self.by_key[self.MINICPM].categories["evalplus"].score,
                          self.by_key[self.PHI].categories["evalplus"].score)
+        # only EvalPlus is shared: the two rows differ everywhere else, so the shared rank
+        # cannot come from the rows being identical
+        self.assertNotEqual(self.by_key[self.MINICPM].categories["gsm8k"].score,
+                            self.by_key[self.PHI].categories["gsm8k"].score)
+        self.assertNotEqual(self.by_key[self.MINICPM].categories["hellaswag"].score,
+                            self.by_key[self.PHI].categories["hellaswag"].score)
         first = _text(_cell(self.markup, self.MINICPM, "rank"))
         second = _text(_cell(self.markup, self.PHI, "rank"))
         self.assertEqual(first, second)
         self.assertIn(render.TIED_MARKER, first)
+
+    def test_low_power_marker_appears_on_the_real_page(self):
+        # nanbeige's gsm8k is 22/25 -> the reasoner card rides a below-threshold sample
+        self.assertIn("badge lowpower", _cell(self.markup, self.NANBEIGE, "gsm8k"))
+        self.assertGreater(self.markup.count('class="badge lowpower"'), 0)
+
+    def test_index_cells_report_their_contributing_categories_on_real_data(self):
+        for item in self.scores:
+            if item.quality_index is None:
+                continue
+            contributing = sum(1 for category in item.categories.values()
+                               if category.score is not None)
+            self.assertIn(f"n={contributing} of 5 categories",
+                          _cell(self.markup, item.model_key, "index"), item.model_key)
 
     def test_the_partial_render_is_deterministic_on_real_data(self):
         again = render.render_html(self.scores, self.groups, self.findings, _GENERATED_AT)
