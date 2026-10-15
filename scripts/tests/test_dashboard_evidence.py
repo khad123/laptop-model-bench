@@ -248,6 +248,22 @@ def _telemetry_tasks(decode, prefill):
             for item in _complete_tasks()]
 
 
+def _standard100_tasks(parseable):
+    """100 canonical tasks; the first `parseable` answer, the rest do not.
+
+    Unparseable tasks are left unscored (``correct=None``), which is exactly what makes the
+    scored subset smaller than the task list.
+    """
+    result = []
+    for index, item in enumerate(_complete_tasks()):
+        if index < parseable:
+            result.append(dict(item, parsed_answer="ok", failure_type=None))
+        else:
+            result.append(dict(item, correct=None, parsed_answer=None,
+                               failure_type="unparseable_answer"))
+    return result
+
+
 def _write_standard100(root, runs):
     directory = Path(root).joinpath(*_STANDARD100_DIR)
     summaries = []
@@ -374,8 +390,9 @@ class ReliabilityLoaderTests(unittest.TestCase):
         self.assertEqual(rate.unit, "fraction")
         self.assertEqual(rate.value, 0.4)
         self.assertNotEqual(rate.value, 40.0)
-        self.assertEqual(next(r for r in records
-                              if r.metric == "loop_stop_counts").notes, "2 of 5")
+        counts = next(r for r in records if r.metric == "loop_stop_counts")
+        self.assertEqual(counts.notes, "2 of 5")
+        self.assertIsNone(counts.correct)   # 'correct' is only meaningful on quality axes
 
     def test_zero_runs_does_not_raise(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -388,7 +405,7 @@ class ReliabilityLoaderTests(unittest.TestCase):
         self.assertIsNone(counts.value)
         self.assertEqual(counts.notes, "0 of 0")
 
-    def test_format_noncompliance_is_inferred_and_labelled(self):
+    def test_app_html_complete_rate_is_a_completion_not_a_failure_rate(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_batch(tmp, ["m.gguf"], [
                 ("m.gguf", "completed", "complete-html-copy"),
@@ -398,10 +415,60 @@ class ReliabilityLoaderTests(unittest.TestCase):
                 ("m.gguf", "loop-stopped", "not-html"),
             ])
             records = evidence.load_reliability(tmp, {})
-        record = next(r for r in records if r.metric == "format_noncompliance_rate")
+        record = next(r for r in records if r.metric == "app_html_complete_rate")
         self.assertEqual(record.unit, "fraction")
-        self.assertEqual(record.value, 0.6)
-        self.assertIn("inferred", record.notes)
+        self.assertEqual(record.value, 0.4)          # 2 complete of 5, not 3 non-compliant
+        self.assertNotEqual(record.value, 0.6)
+        self.assertEqual(record.protocol, "app-generation")
+        self.assertFalse(any(r.metric == "format_noncompliance_rate" for r in records))
+
+    def test_format_compliance_counts_parseable_tasks_over_all_hundred(self):
+        model_file = "Jamba-Reasoning-3B-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = _write_standard100(tmp, [("jamba", model_file,
+                                                  _standard100_tasks(8))])
+            records = evidence.load_reliability(tmp, {})
+            quality = evidence.load_standard100(directory, {})
+        record = next(r for r in records if r.metric == "format_compliance")
+        self.assertEqual(record.axis, "reliability")
+        self.assertEqual(record.protocol, "standard-100-v1")
+        self.assertEqual(record.comparable_group, "standard-100-v1")
+        self.assertEqual(record.unit, "fraction")
+        self.assertEqual(record.value, 0.08)
+        self.assertEqual(record.n, 100)
+        self.assertEqual(record.notes, "unparseable_answer=92")
+        overall = next(r for r in quality if r.metric == "quality_index_overall")
+        self.assertEqual(overall.n, 8)   # the scored subset is 8, NOT the 100-task basis
+
+    def test_failure_type_counts_are_sorted_and_joined(self):
+        tasks = _standard100_tasks(8)
+        for index in (90, 91, 92, 93):
+            tasks[index] = dict(tasks[index], failure_type="generation_error")
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_standard100(tmp, [("jamba", "Jamba.gguf", tasks)])
+            records = evidence.load_reliability(tmp, {})
+        record = next(r for r in records if r.metric == "format_compliance")
+        self.assertEqual(record.notes, "generation_error=4, unparseable_answer=88")
+        self.assertEqual(record.value, 0.08)
+
+    def test_format_compliance_and_app_html_complete_rate_are_distinct(self):
+        model_file = "K2-Horizon-0.9B-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_standard100(tmp, [("k2", model_file, _standard100_tasks(8))])
+            _write_batch(tmp, [model_file], [(model_file, "completed", "complete-html-copy"),
+                                             (model_file, "loop-stopped", "not-html")])
+            records = evidence.load_reliability(tmp, {})
+        by_metric = {r.metric: r for r in records}
+        compliance = by_metric["format_compliance"]
+        complete = by_metric["app_html_complete_rate"]
+        self.assertEqual(compliance.model_key, "k2-horizon-0.9b-q4_k_m")
+        self.assertEqual(complete.model_key, "k2-horizon-0.9b-q4_k_m")
+        self.assertEqual(compliance.protocol, "standard-100-v1")
+        self.assertEqual(complete.protocol, "app-generation")
+        self.assertEqual(compliance.value, 0.08)
+        self.assertEqual(complete.value, 0.5)
+        self.assertNotEqual(compliance.metric, complete.metric)
+        self.assertNotEqual(compliance.protocol, complete.protocol)
 
     def test_app_batch_and_standard100_join_on_model_path_not_id(self):
         alias = "k2-horizon-0.9b-gguf-k2-horizon-0.9b-q4_k_m"
@@ -444,11 +511,14 @@ class EvidenceStoreTests(unittest.TestCase):
             _write_batch(tmp, ["K2-Horizon-0.9B-Q4_K_M.gguf"],
                          [("K2-Horizon-0.9B-Q4_K_M.gguf", "completed", "complete-html-copy")])
             store = evidence.build_evidence_store(tmp, {})
-        self.assertEqual({r.model_key for r in store if r.axis == "reliability"},
-                         {"k2-horizon-0.9b-q4_k_m"})
+        app_records = {r.model_key for r in store
+                       if r.axis == "reliability" and r.protocol == "app-generation"}
+        self.assertEqual(app_records, {"k2-horizon-0.9b-q4_k_m"})
         jamba = [r for r in store if r.model_key == "jamba-reasoning-3b-q4_k_m"]
         self.assertTrue(jamba)
-        self.assertTrue(all(r.axis != "reliability" for r in jamba))
+        self.assertTrue(all(r.protocol != "app-generation" for r in jamba))
+        self.assertEqual({r.metric for r in jamba if r.axis == "reliability"},
+                         {"format_compliance"})
 
 
 if __name__ == "__main__":

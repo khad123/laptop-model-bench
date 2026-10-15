@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import datetime
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,15 +143,27 @@ def load_speed(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
 
 
 def load_reliability(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
-    """Return loop-stop and format-compliance records for the app-generation batch.
+    """Return reliability records for both source protocols, never blended.
 
-    ``root`` is the project root. A run is keyed on ``model_id``, falling back to the real
-    file name recorded in ``model``; both yield the slug the other protocols use, so a model
-    keeps one ``model_key`` across every axis. The universe is the batch's declared
-    ``models`` list, so a model with no runs yields ``value=None`` rather than dividing by
-    zero. Format non-compliance is inferred from ``html_status`` and says so in ``notes``.
+    ``root`` is the project root. The app-generation panel contributes ``loop_stop_rate``,
+    ``loop_stop_counts`` and ``app_html_complete_rate`` (a completion rate, kept separate
+    from the unusable flag). A run is keyed on ``model_id``, falling back to the real file
+    name recorded in ``model``, and the universe is the batch's declared ``models`` list, so
+    a model with no runs yields ``value=None`` rather than dividing by zero.
+    The Standard-100 panel contributes ``format_compliance`` -- the fraction of all 100
+    tasks whose ``parsed_answer`` is present -- carrying the per-``failure_type`` counts in
+    ``notes``. Compliance is deliberately read from the task list, not from the scored
+    subset the quality records use, because unparseable tasks are absent from that subset.
     """
-    path = Path(root) / _RESULTS / _APP_BATCH_SUMMARY
+    results = Path(root) / _RESULTS
+    records = _app_generation_reliability(results, cache_paths)
+    records.extend(_standard100_reliability(results, cache_paths))
+    return records
+
+
+def _app_generation_reliability(results: Path, cache_paths: dict[str, str]
+                                ) -> list[EvidenceRecord]:
+    path = results / _APP_BATCH_SUMMARY
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -166,25 +179,38 @@ def load_reliability(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRe
         group = runs.get(key, [])
         total = len(group)
         stops = sum(entry.get("status") == "loop-stopped" for entry in group)
-        noncompliant = sum(not _html_complete(entry.get("html_status")) for entry in group)
+        complete = sum(_html_complete(entry.get("html_status")) for entry in group)
         identity = _batch_identity(key, universe[key], cache_paths, source_path, source_mtime)
-        inferred = (f"inferred from html_status; {noncompliant} of {total} runs lack "
-                    "a complete html copy")
         if total:
             records.append(_reliability_record(identity, "loop_stop_rate",
                                                round(stops / total, 4), "fraction", total, None))
-            records.append(_reliability_record(identity, "format_noncompliance_rate",
-                                               round(noncompliant / total, 4), "fraction", total,
-                                               None, inferred))
+            records.append(_reliability_record(
+                identity, "app_html_complete_rate", round(complete / total, 4), "fraction",
+                total, None,
+                f"inferred from html_status; {complete} of {total} runs have a complete html copy"))
         else:
             records.append(_reliability_record(identity, "loop_stop_rate",
                                                None, "fraction", 0, None))
-            records.append(_reliability_record(identity, "format_noncompliance_rate", None,
+            records.append(_reliability_record(identity, "app_html_complete_rate", None,
                                                "fraction", 0, None,
                                                "inferred from html_status; no runs recorded"))
         records.append(_reliability_record(identity, "loop_stop_counts",
                                            float(stops) if total else None, "count", total,
-                                           stops if total else None, f"{stops} of {total}"))
+                                           None, f"{stops} of {total}"))
+    return records
+
+
+def _standard100_reliability(results: Path, cache_paths: dict[str, str]
+                             ) -> list[EvidenceRecord]:
+    records: list[EvidenceRecord] = []
+    for run, identity in _standard100_runs(results, cache_paths):
+        tasks = run.get("tasks", [])
+        total = len(tasks)
+        parseable = sum(item.get("parsed_answer") is not None for item in tasks)
+        records.append(_reliability_record(
+            identity, "format_compliance",
+            round(parseable / total, 4) if total else None, "fraction", total, None,
+            _failure_counts(tasks)))
     return records
 
 
@@ -400,20 +426,8 @@ def _parse_llama_bench(csv_path: Path) -> tuple[str, dict[str, float]] | None:
 
 def _standard100_speeds(results: Path, cache_paths: dict[str, str]
                         ) -> dict[str, dict[str, EvidenceRecord]]:
-    path = results / _STANDARD100_RUN / "summary.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    source_path = str(path)
-    source_mtime = _source_mtime(path)
-    bare = not data.get("model_summaries")
     speeds: dict[str, dict[str, EvidenceRecord]] = {}
-    for run in data.get("model_summaries") or [data]:
-        run = {**run, "smoke": run.get("smoke", data.get("smoke"))}
-        if not _is_valid_run(run):
-            continue
-        identity, _ = _identity(run, path.parent, bare, cache_paths, source_path, source_mtime)
+    for run, identity in _standard100_runs(results, cache_paths):
         values: dict[str, EvidenceRecord] = {}
         for metric, field in ((_PREFILL, "prompt_tokens_per_second"),
                               (_DECODE, "generation_tokens_per_second")):
@@ -428,25 +442,75 @@ def _standard100_speeds(results: Path, cache_paths: dict[str, str]
     return speeds
 
 
-def _app_batch_key(run: dict[str, Any]) -> str:
-    model_id = run.get("model_id")
-    if isinstance(model_id, str) and model_id:
-        return model_key_from_file(model_id)
-    filename = Path(str(run.get("model") or "")).name
-    return model_key_from_file(filename) if filename else "unknown"
+def _standard100_runs(results: Path, cache_paths: dict[str, str]
+                      ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return ``(run, identity)`` for every valid Standard-100 run, in file order.
+
+    The speed fallback and the reliability panel share this so identity, validity and
+    provenance cannot drift between two records for the same model.
+    """
+    path = results / _STANDARD100_RUN / "summary.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    source_path = str(path)
+    source_mtime = _source_mtime(path)
+    bare = not data.get("model_summaries")
+    runs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for run in data.get("model_summaries") or [data]:
+        run = {**run, "smoke": run.get("smoke", data.get("smoke"))}
+        if not _is_valid_run(run):
+            continue
+        identity, _ = _identity(run, path.parent, bare, cache_paths, source_path, source_mtime)
+        runs.append((run, identity))
+    return runs
+
+
+def _failure_counts(tasks: list[Any]) -> str:
+    counts: dict[str, int] = {}
+    for item in tasks:
+        failure = item.get("failure_type")
+        if isinstance(failure, str) and failure:
+            counts[failure] = counts.get(failure, 0) + 1
+    return ", ".join(f"{name}={counts[name]}" for name in sorted(counts))
+
+
+def _app_batch_key(entry: dict[str, Any]) -> str:
+    """Normalise a batch run or a declared model to the cross-protocol join key.
+
+    One function serves both ``runs[]`` and ``models[]``, so the universe and the run
+    counts cannot drift onto different keys for the same model.
+    """
+    for field in ("model_id", "model", "path"):
+        value = entry.get(field)
+        if isinstance(value, str) and value:
+            name = Path(value).name
+            if name:
+                return model_key_from_file(name)
+    return "unknown"
+
+
+def _app_batch_file(entry: dict[str, Any]) -> str:
+    for field in ("model", "path"):
+        value = entry.get(field)
+        if isinstance(value, str) and value:
+            name = Path(value).name
+            if name:
+                return name
+    return _app_batch_key(entry)
 
 
 def _app_batch_universe(models: list[Any],
                         runs: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
     universe: dict[str, str] = {}
     for entry in models:
-        filename = Path(str(entry.get("path") or "")).name
-        if filename:
-            universe[model_key_from_file(filename)] = filename
+        key = _app_batch_key(entry)
+        if key != "unknown":
+            universe[key] = _app_batch_file(entry)
     for key, group in runs.items():
         if key not in universe:
-            filename = Path(str(group[0].get("model") or "")).name
-            universe[key] = filename or key
+            universe[key] = _app_batch_file(group[0])
     return universe
 
 
@@ -479,6 +543,7 @@ def _html_complete(status: Any) -> bool:
 
 def _csv_number(value: Any) -> float | None:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
