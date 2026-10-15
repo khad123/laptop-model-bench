@@ -80,6 +80,16 @@ class Standard100LoaderTests(unittest.TestCase):
             records = evidence.load_standard100(Path(tmp) / "summary.json", {})
         self.assertEqual(records, [])
 
+    def test_wrong_category_distribution_is_not_scored(self):
+        # R46: 100 tasks with the wrong category mix must fail the distribution guard, not
+        # only the task-count guard. 100 all-EvalPlus tasks are not a Standard-100 run.
+        tasks = [_task("evalplus", True)] * 100
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary.json"
+            path.write_text(json.dumps(_summary("m.gguf", tasks)))
+            records = evidence.load_standard100(Path(tmp) / "summary.json", {})
+        self.assertEqual(records, [])
+
     def test_four_choice_categories_carry_num_choices(self):
         tasks = ([_task("arc_challenge", True)] * 20 + [_task("hellaswag", True)] * 15
                  + [_task("gsm8k", True)] * 25 + [_task("practical", True)] * 10
@@ -540,6 +550,103 @@ class EvidenceStoreTests(unittest.TestCase):
         self.assertTrue(all(r.protocol != "app-generation" for r in jamba))
         self.assertEqual({r.metric for r in jamba if r.axis == "reliability"},
                          {"format_compliance"})
+
+
+class TruncationLoaderTests(unittest.TestCase):
+    """R44: the inferred truncation share is derived from the run's own settings."""
+
+    _SETTINGS = {"output_token_caps": {"evalplus": 1200, "gsm8k": 384, "arc_challenge": 384,
+                                       "hellaswag": 384, "practical": 384},
+                 "task_timeout_seconds": 180}
+
+    def _write_run(self, tmp, tasks):
+        directory = Path(tmp).joinpath(*_STANDARD100_DIR)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "summary.json").write_text(json.dumps({
+            "benchmark": "standard-100-v1", "smoke": False, "settings": self._SETTINGS,
+            "model_summaries": [_summary("m.gguf", tasks)]}))
+        return directory
+
+    def test_truncation_is_inferred_from_the_cap_and_the_timeout(self):
+        tasks = _complete_tasks()
+        tasks[0] = dict(tasks[0], completion_tokens=384)      # arc_challenge == cap
+        tasks[70] = dict(tasks[70], completion_tokens=1200)   # evalplus == cap
+        tasks[40] = dict(tasks[40], elapsed_seconds=200.0)    # gsm8k reached the 180s timeout
+        tasks[41] = dict(tasks[41], elapsed_seconds=12.0)     # an ordinary task is not counted
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_run(tmp, tasks)
+            stats = evidence.load_truncation(tmp)
+        stat = stats["m"]
+        self.assertEqual(stat.rate, 0.03)
+        self.assertEqual(stat.n, 100)
+        self.assertIn("inferred", stat.notes)
+        self.assertIn("180s task timeout", stat.notes)
+        self.assertIn("summary.json", stat.notes)
+
+    def test_missing_truncation_artifacts_yield_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(evidence.load_truncation(tmp), {})
+
+    def test_truncation_does_not_enter_the_evidence_store(self):
+        # R44/R43: the derived share must not inflate the provenance record count
+        tasks = _complete_tasks()
+        tasks[0] = dict(tasks[0], completion_tokens=384)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_run(tmp, tasks)
+            store = evidence.build_evidence_store(tmp, {})
+        self.assertFalse(any(r.metric == "truncation_rate" for r in store))
+
+
+def _write_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload))
+    return path
+
+
+class HistoricalGroupTests(unittest.TestCase):
+    """R45: spec 13's label-only systems and spec 12.3's separate coding protocol."""
+
+    def _fixture(self, tmp):
+        results = Path(tmp) / "results"
+        _write_json(results / "v11" / "leaderboard.json", {
+            "leaderboard": [{"model": "Qwen3.5-2B", "quant": "Q4_K_M",
+                             "overall_laptop_score": 78.59}]})
+        _write_json(results / "phase9-consolidated.json", {
+            "models": [{"model": "K2-Horizon-0.9B", "quant": "Q4_K_M",
+                        "overall_laptop_score": 57.05}]})
+        model_dir = (results / "external-four-suite" / "evalplus-164-all-models"
+                     / "some-model-gguf-some-model-q4_k_m")
+        _write_json(model_dir / "model.json", {"model_file": "Some-Model-Q4_K_M.gguf"})
+        _write_json(model_dir / "evalplus" / "generated" / "humaneval"
+                    / "some-model_openai_temp_0.0.subset_eval_results.json",
+                    {"task_count": 164, "base_passed": 70, "plus_passed": 63})
+        return results
+
+    def test_all_three_label_only_groups_are_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._fixture(tmp)
+            groups = evidence.load_historical(tmp)
+        labels = [group.label for group in groups]
+        self.assertEqual(len(groups), 3)
+        self.assertTrue(any("v1.1" in label for label in labels))
+        self.assertTrue(any("Phase 9" in label for label in labels))
+        self.assertTrue(any("EvalPlus-164" in label for label in labels))
+
+    def test_each_group_keeps_its_own_protocol_and_disagreement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._fixture(tmp)
+            groups = {group.label: group for group in evidence.load_historical(tmp)}
+        for group in groups.values():
+            self.assertTrue(group.protocol)
+            self.assertIn("Standard-100", group.disagreement)
+        v11 = next(group for group in groups.values() if "v1.1" in group.label)
+        self.assertEqual(v11.entries, (("Qwen3.5-2B (Q4_K_M)", 78.59),))
+        coding = next(group for group in groups.values() if "EvalPlus-164" in group.label)
+        self.assertEqual(coding.entries, (("Some-Model-Q4_K_M.gguf", 38.41),))
+
+    def test_absent_artifacts_yield_no_groups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(evidence.load_historical(tmp), [])
 
 
 if __name__ == "__main__":

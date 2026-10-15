@@ -323,6 +323,19 @@ class QualityTableTests(unittest.TestCase):
         self.assertEqual(_text(_cell(markup, "minicpm5-2b-q4_k_m", "quant")), "q4_k_m")
         self.assertIn("2.00", _cell(markup, "minicpm5-2b-q4_k_m", "size"))
 
+    def test_quality_table_has_an_accessible_name(self):
+        markup, _, _ = _render(_model("a", _FULL))
+        table = _table(markup, "quality-table")
+        self.assertIn("<caption>", table)
+        self.assertIn("tied-with", table.lower())
+
+    def test_unlabelled_speed_source_uses_the_one_settled_term(self):
+        records = (_model("a", _FULL)
+                   + [_record("a", "speed", "decode_tokens_per_second", 4.0, notes="")])
+        _, cell = render._speed_value(score.score_models(records)[0])
+        self.assertIn("source unknown", cell)
+        self.assertNotIn("unlabelled", cell)
+
 
 class RecommendationTests(unittest.TestCase):
     def test_strip_names_a_winner_for_each_axis(self):
@@ -391,6 +404,13 @@ class AuditSectionTests(unittest.TestCase):
     def test_no_findings_is_stated_explicitly(self):
         markup, _, _ = _render(_model("a", _FULL))
         self.assertIn("No findings", markup)
+
+    def test_audit_headers_are_scoped(self):
+        findings = [audit.AuditFinding(severity="high", model_key="m",
+                                       kind="incomplete_run", detail="d")]
+        markup, _, _ = _render(_model("a", _FULL), findings=findings)
+        header = markup.split('<table id="audit-table">')[1].split("</thead>")[0]
+        self.assertEqual(header.count('scope="col"'), 4)
 
 
 class MethodologyTests(unittest.TestCase):
@@ -702,6 +722,22 @@ class ResourceTests(unittest.TestCase):
         self.assertNotIn("1703", table)
         self.assertNotIn("elapsed", table.lower())
 
+    def test_number_cell_renders_missing_for_none(self):
+        # R46: the None branch of _number_cell must be an em dash, never "0.00"
+        self.assertEqual(render._number_cell(None), _MISSING)
+        self.assertEqual(render._number_cell(2.0), "2.00")
+
+    def test_none_size_and_rss_cells_are_em_dash_not_zero(self):
+        # the two columns most likely to regress; both hit the None branch on real data
+        records = [_quality("uninstalled", "evalplus", 21, 30, installed=False)]
+        markup, _, _ = _render(records)
+        resource = _table_row(markup, "resource-table", "uninstalled")
+        self.assertEqual(_text(_td_in(resource, "rss")), _MISSING)
+        self.assertEqual(_text(_td_in(resource, "size")), _MISSING)
+        self.assertNotIn("0.00", _td_in(resource, "rss"))
+        self.assertNotIn("0.00", _td_in(resource, "size"))
+        self.assertEqual(_text(_cell(markup, "uninstalled", "size")), _MISSING)
+
 
 class ReliabilityTests(unittest.TestCase):
     def _records(self):
@@ -762,6 +798,56 @@ class ReliabilityTests(unittest.TestCase):
     def test_caption_does_not_claim_missing_records_when_supplied(self):
         markup, _, _ = _render(self._records())
         self.assertNotIn("records were not supplied", _section(markup, "reliability"))
+
+    def test_truncation_column_is_labelled_inferred_and_shows_the_rate(self):
+        records = (_model("truncated", _FULL)
+                   + [_record("truncated", "reliability", "format_compliance", 0.7, n=100,
+                              notes="test_failure=9")])
+        scores = score.score_models(records, {
+            "truncated": evidence.TruncationStat(
+                rate=0.04, n=100,
+                notes="inferred, not measured: 4 of 100 tasks hit the cap (spec 12.5)")})
+        groups = score.tie_groups(scores)
+        markup = render.render_html(scores, groups, [], _GENERATED_AT, records)
+        header = _table(markup, "reliability-standard-table").split("</thead>")[0]
+        self.assertIn("Truncation (inferred)", header)
+        row = _table_row(markup, "reliability-standard-table", "truncated")
+        self.assertIn("0.04", _td_in(row, "truncation"))
+        self.assertIn("inferred", _td_in(row, "truncation"))
+
+    def test_absent_truncation_renders_as_an_em_dash(self):
+        markup, _, _ = _render(self._records())
+        row = _table_row(markup, "reliability-standard-table", "quiet")
+        self.assertEqual(_text(_td_in(row, "truncation")), _MISSING)
+
+
+class HistoricalSectionTests(unittest.TestCase):
+    def _groups(self):
+        return [
+            evidence.HistoricalGroup(
+                label="v1.1 leaderboard", protocol="v1.1 weighted composite",
+                disagreement="shares no comparable_group with Standard-100 (spec 13).",
+                entries=(("Qwen3.5-2B (Q4_K_M)", 78.59),)),
+            evidence.HistoricalGroup(
+                label="Phase 9 composite", protocol="Phase 9 weighted composite",
+                disagreement="predates Standard-100 (spec 13).",
+                entries=(("K2-Horizon-0.9B (Q4_K_M)", 57.05),)),
+        ]
+
+    def test_groups_are_separate_labelled_and_unmerged(self):
+        markup = render.render_html([], [], [], _GENERATED_AT, None, self._groups())
+        section = _section(markup, "historical")
+        self.assertIn("Label-only (spec 13)", section)
+        self.assertIn("v1.1 leaderboard", section)
+        self.assertIn("Phase 9 composite", section)
+        self.assertEqual(section.count('id="historical-table-'), 2)
+        self.assertIn("78.59", section)
+        self.assertIn("57.05", section)
+
+    def test_not_supplied_group_states_so_rather_than_going_blank(self):
+        markup = render.render_html([], [], [], _GENERATED_AT)
+        section = _section(markup, "historical")
+        self.assertIn("No historical or separate-protocol artifacts were supplied", section)
 
 
 class LoopDenominatorTests(unittest.TestCase):

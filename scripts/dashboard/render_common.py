@@ -11,13 +11,16 @@ ceiling is the bounded metric spec 12.6's threshold is applied against.
 
 from __future__ import annotations
 
+from .score import HEADROOM_WARNING_GIB  # noqa: F401  re-exported; sibling of score.RAM_BUDGET_GIB
+
 MISSING = "\u2014"
 TIED_MARKER = "\u2248"
 UPPER_BOUND_MARKER = "\u2264"
 FITS_YES = "\u2713"
 FITS_NO = "\u2717"
 FORMAT_COMPLIANCE_CEILING = 0.70
-HEADROOM_WARNING_GIB = 1.0
+# HEADROOM_WARNING_GIB is defined in score.py, beside its sibling RAM_BUDGET_GIB (both are
+# spec 5.7 thresholds) and re-exported here so the render modules keep one import site.
 APP_PROTOCOL = "app-generation"
 STANDARD_PROTOCOL = "standard-100-v1"
 APP_RUNS_PER_MODEL = 5

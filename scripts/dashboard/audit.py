@@ -1,7 +1,7 @@
 """Audit of internally inconsistent measurements: reports, never discards (spec 6.4).
 
 ``find_audit_findings`` reads the flat evidence stream and the scored rows, and emits an
-``AuditFinding`` for every measurement that cannot be trusted. Four defect categories:
+``AuditFinding`` for every measurement that cannot be trusted. Five defect categories:
 
 * ``impossible_elapsed_time`` (high) - the recorded ``elapsed_seconds`` implies too little
   generated work at the recorded decode rate. Total output tokens are not in the evidence
@@ -30,6 +30,11 @@
   source artifact path - naming temperature, thread count and build as unknown, because the
   store does not hold them and they must not be invented. When a family's likely cause is
   known, ``_CANDIDATE_FAMILIES`` appends it, so the Pass B re-test is a controlled change.
+* ``comparable_group_conflict`` (high) - a ``(model, axis, metric)`` carrying records from
+  more than one ``comparable_group``. Spec 6.1 aggregates only within a group, and
+  ``score._sole_record`` therefore selects neither, so this finding is what keeps the
+  resulting gap from being silent. It is inert on today's store and becomes live when
+  spec 12.3's ``evalplus`` and ``evalplus-164`` records coexist.
 
 and one reassurance category:
 
@@ -56,7 +61,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .evidence import SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH, EvidenceRecord
+from .evidence import (SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH, UNKNOWN_SOURCE,
+                       EvidenceRecord)
 from .score import ModelScore
 
 SEVERITIES: tuple[str, ...] = ("high", "medium", "low")
@@ -68,6 +74,7 @@ IMPOSSIBLE_ELAPSED = "impossible_elapsed_time"
 INCOMPLETE_RUN = "incomplete_run"
 CONFLICTING_SPEED_SOURCES = "conflicting_speed_sources"
 INVALID_UNDER_SETTINGS = "invalid_under_settings"
+COMPARABLE_GROUP_CONFLICT = "comparable_group_conflict"
 CANDIDATE_CLEARED = "candidate_cleared"
 
 NO_FINDINGS = "No findings: no internally inconsistent measurements detected."
@@ -148,7 +155,8 @@ def find_audit_findings(records: list[EvidenceRecord],
     examined at all.
     """
     findings = (_impossible_elapsed(records) + _incomplete_runs(records)
-                + _conflicting_speed_sources(records) + _invalid_under_settings(records))
+                + _conflicting_speed_sources(records) + _invalid_under_settings(records)
+                + _comparable_group_conflicts(records))
     findings += _cleared_candidates(records, scores, findings)
     return sorted(findings, key=_order)
 
@@ -200,7 +208,7 @@ def _elapsed_detail(elapsed_record: EvidenceRecord, decode_record: EvidenceRecor
                     per_task: float) -> str:
     seconds, rate = elapsed_record.value, decode_record.value
     return (f"elapsed {seconds:.3f} s at {rate:.2f} tokens/s "
-            f"({decode_record.notes or 'source unlabelled'})"
+            f"({decode_record.notes or UNKNOWN_SOURCE})"
             f"{_elapsed_provenance(elapsed_record, decode_record)} implies "
             f"~{seconds * rate:.0f} output tokens over {TASKS_PER_RUN} tasks = "
             f"{per_task:.1f} tokens/task, below the {MIN_PLAUSIBLE_TOKENS_PER_TASK:.0f} "
@@ -291,6 +299,41 @@ def _relative_gap(first: float, second: float) -> float:
     return (high - low) / low
 
 
+def _comparable_group_conflicts(records: list[EvidenceRecord]) -> list[AuditFinding]:
+    """Flag a ``(model, axis, metric)`` carrying records from more than one comparable group.
+
+    Spec 6.1 aggregates records only when their ``comparable_group`` matches, and
+    ``score._sole_record`` therefore refuses to select one - so without this finding the
+    skipped value would be a silent gap. The finding names both groups and the protocol
+    versions, so an incompatible-protocol overlap (for example spec 12.3's ``evalplus`` vs
+    ``evalplus-164``) is reported rather than resolved by sort order.
+    """
+    grouped: dict[tuple[str, str, str], dict[str, set[str]]] = {}
+    order: list[tuple[str, str, str]] = []
+    for record in sorted(records, key=_record_order):
+        key = (record.model_key, record.axis, record.metric)
+        if key not in grouped:
+            grouped[key] = {}
+            order.append(key)
+        grouped[key].setdefault(record.comparable_group, set()).add(record.protocol_version)
+    findings = []
+    for key in order:
+        groups = grouped[key]
+        if len(groups) < 2:
+            continue
+        model_key, axis, metric = key
+        described = "; ".join(
+            f"{group} (protocol_version {', '.join(sorted(versions))})"
+            for group, versions in sorted(groups.items()))
+        findings.append(AuditFinding(
+            severity="high", model_key=model_key, kind=COMPARABLE_GROUP_CONFLICT,
+            detail=f"{axis}/{metric} carries {len(groups)} comparable groups: {described}. "
+                   f"Spec 6.1 forbids aggregating across comparable groups, so no value is "
+                   f"selected for this metric and it is shown as missing rather than silently "
+                   f"taking one group by sort order"))
+    return findings
+
+
 def _invalid_under_settings(records: list[EvidenceRecord]) -> list[AuditFinding]:
     """Flag every category whose raw proportion is below its chance baseline.
 
@@ -370,7 +413,7 @@ def _cleared_detail(family: _CandidateFamily, per_task: float, peers: list[float
         f"examined and cleared: implied throughput {per_task:.1f} tokens/task over "
         f"{TASKS_PER_RUN} tasks, with {within} of {len(peers)} other measured models within "
         f"50% of it",
-        f"decode {decode_record.value:.2f} tokens/s ({decode_record.notes or 'unlabelled'})"
+        f"decode {decode_record.value:.2f} tokens/s ({decode_record.notes or UNKNOWN_SOURCE})"
         f"{_elapsed_provenance(elapsed_record, decode_record)}",
         _compliance_clause(compliance_record),
     ]

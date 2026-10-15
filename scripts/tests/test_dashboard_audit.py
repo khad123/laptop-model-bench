@@ -16,12 +16,14 @@ _ELAPSED = "impossible_elapsed_time"
 _INCOMPLETE = "incomplete_run"
 _CONFLICTING = "conflicting_speed_sources"
 _INVALID = "invalid_under_settings"
+_COMPARABLE_CONFLICT = "comparable_group_conflict"
 _CLEARED = "candidate_cleared"
 
 
 def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
             num_choices=None, notes="", installed=True, label=None,
-            source_path=_SOURCE, protocol="standard-100-v1", protocol_version="v1"):
+            source_path=_SOURCE, protocol="standard-100-v1", protocol_version="v1",
+            comparable_group="standard-100-v1"):
     return evidence.EvidenceRecord(
         model_key=model_key,
         model_label=label or f"{model_key}.gguf",
@@ -30,7 +32,7 @@ def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
         axis=axis, metric=metric, value=value, unit="",
         correct=correct, n=n, num_choices=num_choices,
         protocol=protocol, protocol_version=protocol_version,
-        comparable_group="standard-100-v1",
+        comparable_group=comparable_group,
         source_path=source_path, source_mtime=_MTIME,
         installed=installed, notes=notes,
     )
@@ -242,6 +244,32 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(len(elapsed), 1)
         self.assertIn("335.541", elapsed[0].detail)
 
+    def test_conflicting_comparable_groups_are_reported(self):
+        # R43 / spec 12.3: the planned evalplus vs evalplus-164 split must not be silent
+        records = [_record("m", "quality", "evalplus", 70.0, correct=21, n=30,
+                           comparable_group="standard-100-v1", protocol_version="v1"),
+                   _record("m", "quality", "evalplus", 84.1, correct=138, n=164,
+                           comparable_group="evalplus-164", protocol_version="164")]
+        conflicts = _kinds(_findings(records), _COMPARABLE_CONFLICT)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(conflicts[0].severity, "high")
+        self.assertEqual(conflicts[0].model_key, "m")
+        self.assertIn("standard-100-v1", conflicts[0].detail)
+        self.assertIn("evalplus-164", conflicts[0].detail)
+
+    def test_a_single_comparable_group_emits_no_conflict(self):
+        records = _model("m", {"evalplus": (21, 30)})
+        self.assertEqual(_kinds(_findings(records), _COMPARABLE_CONFLICT), [])
+
+    def test_an_unlabelled_speed_source_uses_the_one_settled_term(self):
+        # one condition, one name: the auditor must not also say "unlabelled"
+        records = (_model("m", {"evalplus": (21, 30)})
+                   + [_record("m", "resource", "elapsed_seconds", 335.541),
+                      _record("m", "speed", "decode_tokens_per_second", 4.25, notes="")])
+        detail = _kinds(_findings(records), _ELAPSED)[0].detail
+        self.assertIn(evidence.UNKNOWN_SOURCE, detail)
+        self.assertNotIn("unlabelled", detail)
+
 
 class ClearedCandidateTests(unittest.TestCase):
     NANBEIGE = "nanbeige4.2-3b-q4_k_m"
@@ -419,6 +447,12 @@ class RealArtifactAuditTests(unittest.TestCase):
     def test_no_conflicting_speed_sources_exist_in_the_real_store(self):
         self.assertEqual([finding for finding in self.findings
                           if finding.kind == _CONFLICTING], [])
+
+    def test_no_comparable_group_conflicts_exist_in_the_real_store(self):
+        # R43 inertness: no (model, axis, metric) spans two comparable groups today, so the
+        # guard changes no rendered number
+        self.assertEqual([finding for finding in self.findings
+                          if finding.kind == _COMPARABLE_CONFLICT], [])
 
 
 if __name__ == "__main__":

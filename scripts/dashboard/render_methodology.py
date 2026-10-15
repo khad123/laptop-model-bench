@@ -129,12 +129,20 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         f"because with {APP_RUNS_PER_MODEL} runs a rate can only move in 20-point steps; the "
         "fraction is given as a plain number with no percentage and no decimal precision it "
         "does not have. The Standard-100 panel reports format compliance against all 100 "
-        "tasks and the recorded per-failure_type counts; unparseable answers and execution "
-        "failures count as wrong and are never retried (spec 5.5).</li>",
+        "tasks, the <strong>inferred</strong> truncation share (a task whose "
+        "<code>completion_tokens</code> equal its category cap, or whose elapsed time reaches "
+        "the per-task timeout, per spec 12.5), and the recorded per-failure_type counts; "
+        "unparseable answers and execution failures count as wrong and are never retried "
+        "(spec 5.5).</li>",
         "<li><strong>Provenance.</strong> One row per evidence record lists the model, axis, "
         "metric, value, n, protocol and protocol version, source path and source date, so "
         "every score on this page resolves to the artifact it came from (acceptance "
         "criterion 4).</li>",
+        "<li><strong>Historical and separate protocols.</strong> v1.1 and Phase 9 are shown "
+        "as separate, unmerged, labelled groups with their own protocol and the reason they "
+        "disagree with Standard-100 (spec 13); the 164-item EvalPlus runs are a separate "
+        "labelled group for the same reason (spec 12.3). Nothing there is re-scored, merged "
+        "or combined into a composite.</li>",
         "</ul>",
         "<h3>Reading rules</h3>",
         "<p>Missing data renders as "

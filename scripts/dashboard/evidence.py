@@ -39,12 +39,21 @@ _BENCHMARK = "standard-100-v1"
 _OVERALL_METRIC = "quality_index_overall"
 SPEED_SOURCE_LLAMA_BENCH = "llama-bench"
 SPEED_SOURCE_IN_RUN = "standard-100-in-run"
+#: The single name for a measurement whose source label is absent. Settles the three
+#: spellings ("source unknown", "source unlabelled", "unlabelled") on one term used by the
+#: Pareto view, the recommendation strip and the auditor.
+UNKNOWN_SOURCE = "source unknown"
 
 _PREFILL = "prefill_tokens_per_second"
 _DECODE = "decode_tokens_per_second"
 _LLAMA_BENCH_GROUP = "llama-bench-20261004"
 _RESULTS = "results"
 _QUICK_SCREEN = "external-four-suite/quick-screen-20261004"
+_FOUR_SUITE = "external-four-suite"
+_V11_LEADERBOARD = "v11/leaderboard.json"
+_PHASE9 = "phase9-consolidated.json"
+_EVALPLUS_164_GLOB = "evalplus-164-*"
+_SUBSET_RESULT_GLOB = "*/evalplus/generated/humaneval/*.subset_eval_results.json"
 _STANDARD100_RUN = "standard-100-v1/all-models-20261005"
 _APP_BATCH_RUN = "local-app-benchmark-python-batch-20261006T045250"
 _APP_BATCH_SUMMARY = f"{_APP_BATCH_RUN}/batch-summary.json"
@@ -76,6 +85,36 @@ class EvidenceRecord:
     source_mtime: str
     installed: bool
     notes: str = ""
+
+
+@dataclass(frozen=True)
+class TruncationStat:
+    """One model's spec 12.5 inferred truncation share, carried beside the evidence store.
+
+    ``rate`` is the fraction of the run's 100 tasks truncated, ``n`` the task count and
+    ``notes`` the inference basis plus the source artifact, so the figure stays traceable
+    without inflating the provenance table with a derived (not measured) row.
+    """
+
+    rate: float
+    n: int
+    notes: str
+
+
+@dataclass(frozen=True)
+class HistoricalGroup:
+    """One label-only score system shown separately, never merged (spec 13, spec 12.3).
+
+    ``entries`` is ``(model_label, value)`` pairs, each value a percentage; ``disagreement``
+    states, on the page, why the group is not comparable with Standard-100. Nothing here
+    enters :func:`build_evidence_store`, so the store's record count and every rendered
+    Standard-100 number are unaffected.
+    """
+
+    label: str
+    protocol: str
+    disagreement: str
+    entries: tuple[tuple[str, float], ...]
 
 
 def model_key_from_file(model_file: str) -> str:
@@ -203,7 +242,8 @@ def _app_generation_reliability(results: Path, cache_paths: dict[str, str]
 def _standard100_reliability(results: Path, cache_paths: dict[str, str]
                              ) -> list[EvidenceRecord]:
     records: list[EvidenceRecord] = []
-    for run, identity in _standard100_runs(results, cache_paths):
+    runs, _ = _standard100_runs(results, cache_paths)
+    for run, identity in runs:
         tasks = run.get("tasks", [])
         total = len(tasks)
         parseable = sum(item.get("parsed_answer") is not None for item in tasks)
@@ -214,6 +254,65 @@ def _standard100_reliability(results: Path, cache_paths: dict[str, str]
     return records
 
 
+def load_truncation(root: Path) -> dict[str, TruncationStat]:
+    """Return spec 12.5's inferred truncation share per model, keyed by ``model_key``.
+
+    Truncation is a derived inference over one run's own ``tasks`` and ``settings``
+    (category output caps and the per-task timeout), not a stored measurement, so it is
+    carried beside the evidence store rather than as another record: the store stays one
+    record per (model, benchmark, protocol, run date) and the provenance count is unchanged.
+    The notes name the source artifact so the figure is still traceable. A model with no
+    valid Standard-100 run is absent from the result, never given a zero.
+    """
+    results = Path(root) / _RESULTS
+    runs, settings = _standard100_runs(results, {})
+    stats: dict[str, TruncationStat] = {}
+    for run, identity in runs:
+        tasks = run.get("tasks", [])
+        total = len(tasks)
+        if not total:
+            continue
+        count = _truncation_count(tasks, settings)
+        stats.setdefault(identity["model_key"], TruncationStat(
+            rate=round(count / total, 4), n=total,
+            notes=_truncation_notes(count, total, settings, identity["source_path"])))
+    return stats
+
+
+def _truncation_count(tasks: list[Any], settings: dict[str, Any]) -> int:
+    """Count spec 12.5's truncations: output-token cap hit or the per-task timeout reached.
+
+    The cap is the category's ``output_token_caps`` entry from the run's settings; the
+    timeout is the run's ``task_timeout_seconds``. Both are read from the artifact, never
+    guessed, and a task missing either input is not counted.
+    """
+    caps = settings.get("output_token_caps")
+    caps = caps if isinstance(caps, dict) else {}
+    timeout = settings.get("task_timeout_seconds")
+    count = 0
+    for task in tasks:
+        cap = caps.get(task.get("category")) if isinstance(task, dict) else None
+        completion = task.get("completion_tokens") if isinstance(task, dict) else None
+        if isinstance(cap, int) and isinstance(completion, int) and completion == cap:
+            count += 1
+            continue
+        elapsed = task.get("elapsed_seconds") if isinstance(task, dict) else None
+        if (isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+                and isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
+                and elapsed >= timeout):
+            count += 1
+    return count
+
+
+def _truncation_notes(count: int, total: int, settings: dict[str, Any], source_path: str) -> str:
+    timeout = settings.get("task_timeout_seconds")
+    basis = "completion_tokens == the category cap"
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        basis += f" or elapsed >= the {timeout:g}s task timeout"
+    return (f"inferred, not measured: {count} of {total} tasks hit {basis} (spec 12.5); "
+            f"source {source_path}")
+
+
 def build_evidence_store(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
     """Return the whole evidence stream, ordered by ``(model_key, axis, metric)``."""
     root = Path(root)
@@ -221,6 +320,116 @@ def build_evidence_store(root: Path, cache_paths: dict[str, str]) -> list[Eviden
                + load_speed(root, cache_paths)
                + load_reliability(root, cache_paths))
     return sorted(records, key=lambda record: (record.model_key, record.axis, record.metric))
+
+
+def load_historical(root: Path) -> list[HistoricalGroup]:
+    """Return the label-only groups spec 13 and spec 12.3 require to be shown, unmerged.
+
+    The v1.1 leaderboard and the Phase 9 composite are the owner's two historical score
+    systems (spec 13): they are presented as separate labelled groups with their own
+    protocol and the reason they disagree with Standard-100, and are **never** re-scored or
+    merged. The 164-item coding runs are spec 12.3's separate column: they use a different
+    protocol version from the Standard-100 30-item EvalPlus figure, so they are a labelled
+    group too rather than being folded into the Coding number. An absent artifact yields no
+    group; a caller that supplies none renders the reason instead of a silent blank.
+    """
+    results = Path(root) / _RESULTS
+    groups = [_v11_group(results), _phase9_group(results), _evalplus_164_group(results)]
+    return [group for group in groups if group is not None]
+
+
+def _v11_group(results: Path) -> HistoricalGroup | None:
+    data = _read_json(results / _V11_LEADERBOARD)
+    rows = data.get("leaderboard") if isinstance(data, dict) else None
+    entries = _entries_from(rows, ("model", "model_id"), "quant", "overall_laptop_score")
+    if not entries:
+        return None
+    return HistoricalGroup(
+        label="v1.1 leaderboard (frozen 2026-09-14)",
+        protocol="v1.1 weighted composite (phases 2-7)",
+        disagreement="v1.1 scores an earlier task set with its own weights and shares no "
+                     "comparable_group with Standard-100, so its numbers are neither re-scored "
+                     "nor averaged with Standard-100 or Phase 9 (spec 13).",
+        entries=entries)
+
+
+def _phase9_group(results: Path) -> HistoricalGroup | None:
+    data = _read_json(results / _PHASE9)
+    rows = data.get("models") if isinstance(data, dict) else None
+    entries = _entries_from(rows, ("model", "model_id"), "quant", "overall_laptop_score")
+    if not entries:
+        return None
+    return HistoricalGroup(
+        label="Phase 9 composite (2026-09-13)",
+        protocol="Phase 9 weighted composite (reuses the subject weights)",
+        disagreement="Phase 9 predates Standard-100 and uses a different composite and a "
+                     "different task set, so its numbers are shown as their own labelled group "
+                     "and never merged with Standard-100 or v1.1 (spec 13).",
+        entries=entries)
+
+
+def _evalplus_164_group(results: Path) -> HistoricalGroup | None:
+    """Return spec 12.3's separate labelled group for the 164-item coding runs."""
+    found: dict[str, tuple[str, float]] = {}
+    base = results / _FOUR_SUITE
+    for run_dir in sorted(base.glob(_EVALPLUS_164_GLOB)) if base.is_dir() else []:
+        for result_path in sorted(run_dir.glob(_SUBSET_RESULT_GLOB)):
+            payload = _read_json(result_path)
+            total = payload.get("task_count") if isinstance(payload, dict) else None
+            passed = payload.get("plus_passed") if isinstance(payload, dict) else None
+            if not isinstance(total, int) or total <= 0:
+                continue
+            if not isinstance(passed, int):
+                continue
+            model_dir = result_path.parents[3]
+            model_file = _model_file_from_dir(model_dir)
+            key = model_key_from_file(model_file)
+            found.setdefault(key, (model_file, round(100 * passed / total, 2)))
+    if not found:
+        return None
+    entries = tuple(found[key] for key in sorted(found))
+    return HistoricalGroup(
+        label="EvalPlus-164 (HumanEval+ pass@1, reasoning off)",
+        protocol="evalplus-164 (10 models, separate llama.cpp build)",
+        disagreement="the 164-item runs use a different llama.cpp build and a different "
+                     "protocol version from the Standard-100 30-item EvalPlus column, so they "
+                     "are a separate labelled group and are never merged into that number "
+                     "(spec 12.3).",
+        entries=entries)
+
+
+def _entries_from(rows: Any, label_fields: tuple[str, ...], quant_field: str,
+                  value_field: str) -> tuple[tuple[str, float], ...]:
+    if not isinstance(rows, list):
+        return ()
+    entries = []
+    for row in rows:
+        value = row.get(value_field) if isinstance(row, dict) else None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        label = next((str(row[field]) for field in label_fields
+                      if isinstance(row.get(field), str) and row[field]), "unknown")
+        quant = row.get(quant_field)
+        if isinstance(quant, str) and quant:
+            label = f"{label} ({quant})"
+        entries.append((label, round(float(value), 2)))
+    return tuple(entries)
+
+
+def _model_file_from_dir(model_dir: Path) -> str:
+    payload = _read_json(model_dir / "model.json")
+    model_file = payload.get("model_file") if isinstance(payload, dict) else None
+    if isinstance(model_file, str) and model_file:
+        return Path(model_file).name or model_file
+    return model_dir.name
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _is_valid_run(run: dict[str, Any]) -> bool:
@@ -432,7 +641,8 @@ def _parse_llama_bench(csv_path: Path) -> tuple[str, dict[str, float]] | None:
 def _standard100_speeds(results: Path, cache_paths: dict[str, str]
                         ) -> dict[str, dict[str, EvidenceRecord]]:
     speeds: dict[str, dict[str, EvidenceRecord]] = {}
-    for run, identity in _standard100_runs(results, cache_paths):
+    runs, _ = _standard100_runs(results, cache_paths)
+    for run, identity in runs:
         values: dict[str, EvidenceRecord] = {}
         for metric, field in ((_PREFILL, "prompt_tokens_per_second"),
                               (_DECODE, "generation_tokens_per_second")):
@@ -448,17 +658,19 @@ def _standard100_speeds(results: Path, cache_paths: dict[str, str]
 
 
 def _standard100_runs(results: Path, cache_paths: dict[str, str]
-                      ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Return ``(run, identity)`` for every valid Standard-100 run, in file order.
+                      ) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], dict[str, Any]]:
+    """Return ``(runs, settings)`` for every valid Standard-100 run, in file order.
 
     The speed fallback and the reliability panel share this so identity, validity and
-    provenance cannot drift between two records for the same model.
+    provenance cannot drift between two records for the same model. ``settings`` carries the
+    run's token caps and task timeout, which the truncation inference (spec 12.5) needs.
     """
     path = results / _STANDARD100_RUN / "summary.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return []
+        return [], {}
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     source_path = str(path)
     source_mtime = _source_mtime(path)
     bare = not data.get("model_summaries")
@@ -469,7 +681,7 @@ def _standard100_runs(results: Path, cache_paths: dict[str, str]
             continue
         identity, _ = _identity(run, path.parent, bare, cache_paths, source_path, source_mtime)
         runs.append((run, identity))
-    return runs
+    return runs, settings
 
 
 def _failure_counts(tasks: list[Any]) -> str:

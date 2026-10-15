@@ -2,7 +2,8 @@
 
 Each section is a small pure function of the scored rows: the recommendation strip, the
 quality table, the Pareto scatter, the resource-fit table, the two per-protocol reliability
-tables and the provenance table. The static page material (``CSS``/``JS``) and the page-wide
+tables, the provenance table and the label-only historical/separate-protocol section. The
+static page material (``CSS``/``JS``) and the page-wide
 display constants live in :mod:`dashboard.render_common`; the methodology prose lives in
 :mod:`dashboard.render_methodology`. This module stays the composition root and re-exports
 the names it itself uses (``methodology_block``, ``MISSING``, ``TIED_MARKER``, ``FITS_YES``,
@@ -25,6 +26,13 @@ Conventions this module exists to keep honest:
 * ``audit.find_audit_findings`` returns defects **and** reassurance rows in one list,
   distinguished only by ``kind``; ``candidate_cleared`` is routed to its own section (R40).
 * A missing measurement renders as an em dash and is never coerced to zero (12.1).
+* Truncation is **inferred**, not measured (spec 12.5): a task counts when its
+  ``completion_tokens`` equal the category's cap or its elapsed time reaches the per-task
+  timeout, and the column header says "inferred".
+* Spec 6.1: a metric whose records span more than one ``comparable_group`` is never
+  aggregated; ``score._sole_record`` selects none and ``audit`` reports the conflict.
+* Spec 13 keeps v1.1 and Phase 9 as separate, labelled, unmerged groups, and spec 12.3 keeps
+  the EvalPlus-164 runs as their own labelled group; none enters a composite.
 
 The HTML is a single self-contained file - no CDN, no external asset, no JS library - and
 is byte-identical across runs on unchanged inputs; ``generated_at`` is passed in by the
@@ -41,7 +49,8 @@ import re
 from pathlib import Path
 
 from . import audit, score, stats
-from .evidence import EvidenceRecord, SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH
+from .evidence import (UNKNOWN_SOURCE, HistoricalGroup, SPEED_SOURCE_IN_RUN,
+                       SPEED_SOURCE_LLAMA_BENCH, EvidenceRecord)
 from .render_common import (APP_PROTOCOL, APP_RUNS_PER_MODEL, CSS, FITS_NO, FITS_YES,
                             HEADROOM_WARNING_GIB, JS, MISSING, STANDARD_PROTOCOL,
                             TIED_MARKER)
@@ -52,7 +61,6 @@ SVG_MARGIN_RIGHT = 26
 SVG_MARGIN_TOP = 26
 SVG_MARGIN_BOTTOM = 52
 POINT_RADIUS = 5.0
-UNKNOWN_SOURCE = "source unknown"
 KNOWLEDGE_CATEGORIES: tuple[str, ...] = ("arc_challenge", "hellaswag")
 CATEGORY_COLUMNS: tuple[tuple[str, str], ...] = (
     ("evalplus", "Coding"),
@@ -86,19 +94,22 @@ CSV_FIELDS: tuple[str, ...] = (
     "practical", "practical_n", "display_rank", "tie_group", "tie_group_size",
     "tied_with_count", "tied_with", "decode_tokens_per_second", "speed_source",
     "peak_rss_gib", "peak_swap_used_gib", "headroom_gib", "fits", "loop_stop_rate",
-    "format_compliance", "unusable", "unusable_reason",
+    "format_compliance", "truncation_rate", "unusable", "unusable_reason",
 )
 
 
 def render_html(scores: list[score.ModelScore], groups: list[list[str]],
                 findings: list[audit.AuditFinding], generated_at: str,
-                records: list[EvidenceRecord] | None = None) -> str:
+                records: list[EvidenceRecord] | None = None,
+                historical: list[HistoricalGroup] | None = None) -> str:
     """Return the whole self-contained dashboard page for the given inputs.
 
     ``records`` is optional for backward compatibility with callers that only hold scored
     rows, but acceptance criterion 4 needs it: without the evidence records the page cannot
     trace a single score to its source artifact, so the provenance view states that it was
-    not supplied rather than silently showing an empty table.
+    not supplied rather than silently showing an empty table. ``historical`` carries spec
+    13's label-only groups and spec 12.3's separate coding protocol; when it is not supplied
+    the section states so rather than rendering a silent blank.
     """
     parts = [
         "<!doctype html>",
@@ -151,6 +162,10 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         "<h2>Provenance</h2>",
         provenance_table(records),
         "</section>",
+        '<section id="historical">',
+        "<h2>Historical and separate protocols (label-only)</h2>",
+        historical_section(historical),
+        "</section>",
         '<section id="audit">',
         "<h2>Audit</h2>",
         _audit_section(findings),
@@ -202,8 +217,11 @@ def quality_table(scores: list[score.ModelScore], groups: list[list[str]]) -> st
         ))
     rows = "".join(_quality_row(item, ranks.get(item.model_key), clusters)
                    for item in _ordered(scores))
-    return (f'<div class="scroll"><table id="quality-table"><thead><tr>{header}</tr></thead>'
-            f"<tbody>{rows}</tbody></table></div>")
+    caption = ('<caption>Per-model quality index and category scores; every score cell shows '
+               "its n, missing values render as the em dash and are never zero, and the "
+               "tied-with column carries the pairwise tie claim.</caption>")
+    return (f'<div class="scroll"><table id="quality-table">{caption}<thead><tr>{header}'
+            f"</tr></thead><tbody>{rows}</tbody></table></div>")
 
 
 def pareto_svg(scores: list[score.ModelScore], width: int = 900,
@@ -359,15 +377,17 @@ def reliability_table(scores: list[score.ModelScore],
     ordered = sorted(scores, key=lambda item: item.model_key)
     app_rows = "".join(_reliability_app_row(item, app_html.get(item.model_key))
                        for item in ordered)
-    standard_rows = "".join(_reliability_standard_row(item, compliance.get(item.model_key))
-                            for item in ordered)
+    standard_rows = "".join(
+        _reliability_standard_row(item, compliance.get(item.model_key))
+        for item in ordered)
     count_header = "".join(
         f"<th scope=\"col\">{_esc(title)}</th>"
         for title in ("Model", "Loop-stops (count of runs)", "Loop-stop fraction",
                       "App HTML complete"))
     compliance_header = "".join(
         f"<th scope=\"col\">{_esc(title)}</th>"
-        for title in ("Model", "Format compliance (of 100 tasks)", "Failure categories"))
+        for title in ("Model", "Format compliance (of 100 tasks)", "Truncation (inferred)",
+                      "Failure categories"))
     parts = []
     if records is None:
         parts.append('<p class="note"><strong>The evidence records were not supplied to the '
@@ -386,7 +406,10 @@ def reliability_table(scores: list[score.ModelScore],
         f'<h3 class="proto">{_esc(STANDARD_PROTOCOL)} panel — 100 tasks per model</h3>',
         '<p class="note">Format compliance is the fraction of all 100 tasks that produced a '
         "parseable answer, bounded above by 0.70 because the 30 EvalPlus tasks are scored by "
-        "executing their tests. Failure categories are the per-<code>failure_type</code> "
+        "executing their tests. <strong>Truncation is inferred, not measured</strong> "
+        "(spec 12.5): a task counts when its <code>completion_tokens</code> equal its "
+        "category's output cap or its elapsed time reaches the per-task timeout, both read "
+        "from the run's own settings. Failure categories are the per-<code>failure_type</code> "
         "counts recorded in the run.</p>",
         '<div class="scroll"><table id="reliability-standard-table"><thead><tr>'
         f"{compliance_header}</tr></thead><tbody>{standard_rows}</tbody></table></div>",
@@ -448,15 +471,52 @@ def _source_artifact_list(records: list[EvidenceRecord]) -> str:
             f'<ul class="sources">{items}</ul>')
 
 
+def historical_section(groups: list[HistoricalGroup] | None) -> str:
+    """Return spec 13's label-only groups and spec 12.3's separate coding protocol.
+
+    Each group is its own labelled table with its own protocol and the stated reason it is
+    not comparable with Standard-100. Nothing here is merged, re-scored or fed into a
+    composite: the groups exist so the two historical score systems and the 164-item coding
+    runs are visible rather than silently absent from a dashboard whose stated purpose is to
+    reconcile the disagreeing score systems.
+    """
+    if not groups:
+        return ('<p class="note">No historical or separate-protocol artifacts were supplied '
+                "to the renderer. v1.1, Phase 9 and the EvalPlus-164 runs are shown here as "
+                "separate labelled groups when their artifacts are present; this note means "
+                '"not supplied here", not "not measured".</p>')
+    parts = ['<p class="note">Label-only (spec 13): each system below is a separate, unmerged '
+             "group with its own protocol label and the reason it disagrees with "
+             "Standard-100. Nothing here is re-scored and no composite is formed across "
+             "groups.</p>"]
+    for index, group in enumerate(groups, start=1):
+        header = "".join(
+            f'<th scope="col">{_esc(title)}</th>' for title in ("Model", "Score"))
+        rows = "".join(
+            f'<tr><td data-col="model">{_esc(label)}</td>'
+            f'<td data-col="score">{value:.2f}</td></tr>'
+            for label, value in group.entries)
+        parts.append(f'<h3 class="proto">{_esc(group.label)}</h3>')
+        parts.append(f'<p class="note">Protocol: {_esc(group.protocol)}. '
+                     f"{_esc(group.disagreement)}</p>")
+        parts.append(f'<div class="scroll"><table id="historical-table-{index}">'
+                     f'<caption>{_esc(group.label)}</caption>'
+                     f"<thead><tr>{header}</tr></thead><tbody>{rows}</tbody></table></div>")
+    return "\n".join(parts)
+
+
 def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
                   findings: list[audit.AuditFinding], output_dir: Path,
                   generated_at: str,
-                  records: list[EvidenceRecord]) -> tuple[Path, Path, Path, Path]:
+                  records: list[EvidenceRecord],
+                  historical: list[HistoricalGroup] | None = None
+                  ) -> tuple[Path, Path, Path, Path]:
     """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``.
 
     ``records`` is required: the build path must not be able to emit an ``index.html``
     without the provenance table that acceptance criterion 4 depends on. Only
-    :func:`render_html` keeps it optional, so unit tests can render cheaply.
+    :func:`render_html` keeps it optional, so unit tests can render cheaply. ``historical``
+    is optional for the same reason; the build path always supplies it.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -464,7 +524,8 @@ def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
     csv_path = output_dir / "scores.csv"
     json_path = output_dir / "scores.json"
     audit_path = output_dir / "audit.md"
-    html_path.write_text(render_html(scores, groups, findings, generated_at, records),
+    html_path.write_text(render_html(scores, groups, findings, generated_at, records,
+                                     historical),
                          encoding="utf-8")
     ranks = score.competition_rank(scores)
     clusters = _clusters(groups)
@@ -576,7 +637,7 @@ def _knowledge_value(item: score.ModelScore) -> tuple[float | None, str]:
 def _speed_value(item: score.ModelScore) -> tuple[float | None, str]:
     if item.decode_tokens_per_second is None:
         return None, ""
-    source = item.speed_source or "source unlabelled"
+    source = item.speed_source or UNKNOWN_SOURCE
     return (item.decode_tokens_per_second,
             f"Decode rate {item.decode_tokens_per_second:.2f} tokens/s "
             f"<span class=\"n\">source {_esc(source)}</span>")
@@ -835,6 +896,7 @@ def _row(ranks: dict[str, int], clusters: dict[str, tuple[str, int]],
         "fits": item.fits,
         "loop_stop_rate": item.loop_stop_rate,
         "format_compliance": item.format_compliance,
+        "truncation_rate": item.truncation_rate,
         "unusable": item.unusable,
         "unusable_reason": item.unusable_reason,
     }
@@ -877,7 +939,8 @@ def _audit_section(findings: list[audit.AuditFinding]) -> str:
             f'<td data-col="detail">{_esc(finding.detail)}</td></tr>'
             for finding in defects)
         parts.append('<div class="scroll"><table id="audit-table"><thead><tr>'
-                     "<th>Severity</th><th>Model</th><th>Kind</th><th>Detail</th>"
+                     '<th scope="col">Severity</th><th scope="col">Model</th>'
+                     '<th scope="col">Kind</th><th scope="col">Detail</th>'
                      f"</tr></thead><tbody>{rows}</tbody></table></div>")
     else:
         parts.append(f"<p>{_esc(audit.NO_FINDINGS)}</p>")
@@ -1019,10 +1082,21 @@ def _swap_cell(item: score.ModelScore) -> str:
 
 def _records_by_metric(records: list[EvidenceRecord] | None, metric: str
                        ) -> dict[str, EvidenceRecord]:
-    found: dict[str, EvidenceRecord] = {}
+    """Return one record per model for ``metric``, or none where groups conflict (spec 6.1).
+
+    A model whose ``metric`` records span more than one ``comparable_group`` is skipped
+    rather than resolved by order, mirroring ``score._sole_record`` so the reliability view
+    cannot show a value the scoring path refused to aggregate.
+    """
+    grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records or []:
         if record.metric == metric:
-            found.setdefault(record.model_key, record)
+            grouped.setdefault(record.model_key, []).append(record)
+    found: dict[str, EvidenceRecord] = {}
+    for key, group in grouped.items():
+        if len({record.comparable_group for record in group}) > 1:
+            continue
+        found[key] = group[0]
     return found
 
 
@@ -1056,10 +1130,18 @@ def _reliability_standard_row(item: score.ModelScore,
                               record: EvidenceRecord | None = None) -> str:
     compliance = (f"{item.format_compliance:.2f}"
                   if item.format_compliance is not None else MISSING)
+    if item.truncation_rate is None:
+        truncated = MISSING
+    else:
+        truncated = f"{item.truncation_rate:.2f}"
+        if item.truncation_note:
+            truncated += (f' <span class="n" title="{_esc(item.truncation_note)}">'
+                          f"inferred</span>")
     failures = (record.notes or MISSING) if record is not None else MISSING
     cells = [
         _td("model", _esc(item.model_key)),
         _td("compliance", compliance, item.format_compliance),
+        _td("truncation", truncated, item.truncation_rate),
         _td("failures", _esc(failures)),
     ]
     return f'<tr data-model="{_esc(item.model_key)}">' + "".join(cells) + "</tr>"

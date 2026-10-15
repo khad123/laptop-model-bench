@@ -56,6 +56,18 @@ class IntervalTests(unittest.TestCase):
         scaled_low, scaled_high = stats.scaled_interval(15, 20, 4)
         self.assertGreater(scaled_high - scaled_low, raw_high - raw_low)
 
+    def test_two_choice_scaled_interval_uses_its_own_baseline(self):
+        # R42: an implementation that ignored num_choices and hardcoded the 1/4 baseline
+        # would return 0.41 here. 2 choices shift the baseline to 1/2, so the lower bound is
+        # (0.5602 - 0.5) * 2 = 0.12. The upper bound moves the other way (R6: 0.88 < 0.92),
+        # because the baseline shift moves the centre as well as the width.
+        low, high = stats.scaled_interval(15, 20, 2)
+        self.assertAlmostEqual(low, 0.12, places=2)
+        self.assertAlmostEqual(high, 0.88, places=2)
+        four_low, four_high = stats.scaled_interval(15, 20, 4)
+        self.assertLess(low, four_low)
+        self.assertLess(high, four_high)
+
     def test_overlap_detects_the_known_evalplus_tie(self):
         # MiniCPM5-2B 21/30 and Phi-4-mini 21/30 at n=30 are identical
         a = stats.proportion_interval(21, 30)

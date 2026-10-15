@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from dashboard import render, render_common
+from dashboard import evidence, render, render_common, score
 
 
 class ConstantTests(unittest.TestCase):
@@ -13,6 +13,16 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(render_common.FITS_NO, "\u2717")
         self.assertNotEqual(render_common.FITS_YES, render_common.FITS_NO)
         self.assertNotEqual(render_common.MISSING, "0")
+
+    def test_spec_5_7_thresholds_live_together(self):
+        # the headroom warning band is re-exported from score, beside RAM_BUDGET_GIB
+        self.assertIs(render_common.HEADROOM_WARNING_GIB, score.HEADROOM_WARNING_GIB)
+        self.assertEqual(render_common.HEADROOM_WARNING_GIB, 1.0)
+        self.assertEqual(score.RAM_BUDGET_GIB, 7.4)
+
+    def test_unknown_source_has_one_name(self):
+        self.assertEqual(render.UNKNOWN_SOURCE, evidence.UNKNOWN_SOURCE)
+        self.assertEqual(evidence.UNKNOWN_SOURCE, "source unknown")
 
     def test_protocol_identifiers_and_run_count_are_pinned(self):
         self.assertEqual(render_common.APP_PROTOCOL, "app-generation")

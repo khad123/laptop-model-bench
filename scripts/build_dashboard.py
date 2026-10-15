@@ -104,9 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     if not records:
         print(f"No readable benchmark artifacts under {root / RESULTS_DIR}.", file=sys.stderr)
         return 2
-    scores = score.score_models(records)
+    scores = score.score_models(records, evidence.load_truncation(root))
     groups = score.tie_groups(scores)
     findings = audit.find_audit_findings(records, scores)
+    historical = evidence.load_historical(root)
     stopped, runs = loop_stop_reproduction(records)
     unmeasured = installed_but_unmeasured(scores)
 
@@ -115,11 +116,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Tie groups: {len(groups)}")
     print(f"Clusters: {len(groups)}")
     print(f"Audit findings: {len(findings)}")
+    print(f"Historical/separate groups: {len(historical)}")
     if args.dry_run:
         print("Dry run: nothing written.")
     else:
         html_path, csv_path, json_path, audit_path = render.write_outputs(
-            scores, groups, findings, output, newest_artifact_mtime(records), records)
+            scores, groups, findings, output, newest_artifact_mtime(records), records,
+            historical)
         print(f"HTML:  {html_path}")
         print(f"CSV:   {csv_path}")
         print(f"JSON:  {json_path}")

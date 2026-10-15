@@ -23,7 +23,8 @@ _FULL_COVERAGE = {
 
 
 def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
-            num_choices=None, notes="", installed=True, model_path=None, label=None):
+            num_choices=None, notes="", installed=True, model_path=None, label=None,
+            comparable_group="standard-100-v1", protocol_version="v1"):
     return evidence.EvidenceRecord(
         model_key=model_key,
         model_label=label or f"{model_key}.gguf",
@@ -32,8 +33,8 @@ def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
         else (f"/cache/{model_key}.gguf" if installed else None),
         axis=axis, metric=metric, value=value, unit="",
         correct=correct, n=n, num_choices=num_choices,
-        protocol="standard-100-v1", protocol_version="v1",
-        comparable_group="standard-100-v1",
+        protocol="standard-100-v1", protocol_version=protocol_version,
+        comparable_group=comparable_group,
         source_path=_SOURCE, source_mtime=_MTIME,
         installed=installed, notes=notes,
     )
@@ -220,6 +221,86 @@ class TieGroupTests(unittest.TestCase):
                    + [_record("b", "speed", "decode_tokens_per_second", 9.0, notes="llama-bench")])
         ranks = score.competition_rank(score.score_models(records))
         self.assertEqual(set(ranks), {"a"})
+
+    def test_shared_rank_implies_mutual_tie(self):
+        # R41: the one direction competition_rank guarantees. A transitive chain and a pair
+        # are both covered, so a shared rank can only come from a mutual tie.
+        records = (_model("a", {"evalplus": (23, 30)})
+                   + _model("b", {"evalplus": (29, 30)})
+                   + _model("c", {"evalplus": (30, 30)})
+                   + _model("d", {"evalplus": (30, 30)}))
+        scores = score.score_models(records)
+        by_key = {s.model_key: s for s in scores}
+        ranks = score.competition_rank(scores)
+        for first in scores:
+            for second in scores:
+                if first.model_key == second.model_key:
+                    continue
+                if ranks[first.model_key] == ranks[second.model_key]:
+                    self.assertIn(second.model_key, first.tied_with,
+                                  (first.model_key, second.model_key))
+
+    def test_mutually_tied_models_can_still_receive_different_ranks(self):
+        # R41 characterisation: the converse (mutual tie => shared rank) does not hold,
+        # because the tie relation is not transitive (a~b, b~c, but a not~c).
+        records = (_model("a", {"evalplus": (23, 30)})
+                   + _model("b", {"evalplus": (29, 30)})
+                   + _model("c", {"evalplus": (30, 30)}))
+        scores = score.score_models(records)
+        by_key = {s.model_key: s for s in scores}
+        ranks = score.competition_rank(scores)
+        self.assertIn("b", by_key["a"].tied_with)
+        self.assertNotIn("c", by_key["a"].tied_with)
+        self.assertNotEqual(ranks["a"], ranks["c"])
+
+
+class ComparableGroupTests(unittest.TestCase):
+    """R43: spec 6.1's comparability guard, enforced rather than assumed."""
+
+    def test_conflicting_category_groups_select_neither(self):
+        # the planned spec 12.3 case: same metric, two protocol versions
+        records = [_record("a", "quality", "evalplus", 70.0, correct=21, n=30,
+                           comparable_group="standard-100-v1", protocol_version="v1"),
+                   _record("a", "quality", "evalplus", 84.1, correct=138, n=164,
+                           comparable_group="evalplus-164-reasoning-off",
+                           protocol_version="164")]
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.categories["evalplus"].score)
+        self.assertIsNone(ms.categories["evalplus"].interval)
+        self.assertIsNone(ms.quality_index)
+        self.assertNotEqual(ms.categories["evalplus"].score, 70.0)
+        self.assertNotEqual(ms.categories["evalplus"].score, 84.1)
+
+    def test_a_single_comparable_group_still_scores(self):
+        ms = score.score_models(_model("a", {"evalplus": (21, 30)}))[0]
+        self.assertAlmostEqual(ms.categories["evalplus"].score, 70.0, places=2)
+
+    def test_conflicting_metric_groups_leave_the_scalar_unset(self):
+        records = (_model("a", {"evalplus": (21, 30)})
+                   + [_record("a", "speed", "decode_tokens_per_second", 24.38,
+                              notes="llama-bench", comparable_group="llama-bench-20261004"),
+                      _record("a", "speed", "decode_tokens_per_second", 9.0,
+                              notes="standard-100-in-run", comparable_group="standard-100-v1")])
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.decode_tokens_per_second)
+        self.assertNotEqual(ms.decode_tokens_per_second, 24.38)
+        self.assertNotEqual(ms.decode_tokens_per_second, 9.0)
+
+
+class TruncationTests(unittest.TestCase):
+    """R44: the inferred truncation share is carried, never fabricated."""
+
+    def test_truncation_stat_is_carried_onto_the_score(self):
+        stat = evidence.TruncationStat(rate=0.04, n=100,
+                                       notes="inferred, not measured: 4 of 100 tasks hit ...")
+        ms = score.score_models(_model("a", {"evalplus": (21, 30)}), {"a": stat})[0]
+        self.assertEqual(ms.truncation_rate, 0.04)
+        self.assertIn("inferred", ms.truncation_note)
+
+    def test_absent_truncation_is_none_not_zero(self):
+        ms = score.score_models(_model("a", {"evalplus": (21, 30)}))[0]
+        self.assertIsNone(ms.truncation_rate)
+        self.assertEqual(ms.truncation_note, "")
 
 
 class FitAndUsabilityTests(unittest.TestCase):
@@ -429,6 +510,42 @@ class RealArtifactRankTests(unittest.TestCase):
 
     def test_nanbeige_and_lfm2_5_have_different_competition_ranks(self):
         self.assertNotEqual(self.ranks[self.NANBEIGE], self.ranks[self.LFM])
+
+    def test_shared_rank_implies_mutual_tie_on_real_data(self):
+        # R41: the surviving direction holds for every ranked pair on the real store.
+        for first in self.scores:
+            if first.model_key not in self.ranks:
+                continue
+            for second in self.scores:
+                if second.model_key == first.model_key:
+                    continue
+                if second.model_key not in self.ranks:
+                    continue
+                if self.ranks[first.model_key] == self.ranks[second.model_key]:
+                    self.assertIn(second.model_key, first.tied_with,
+                                  (first.model_key, second.model_key))
+
+    def test_the_converse_is_false_on_real_data(self):
+        # R41 characterisation: 20 of the 86 mutually-tied pairs carry different ranks, so
+        # "mutually tied => shared rank" is false and must not be claimed.
+        pairs = 0
+        mismatches = 0
+        for first in self.scores:
+            for key in first.tied_with:
+                if key < first.model_key:  # count each unordered pair once
+                    continue
+                second = self.by_key[key]
+                pairs += 1
+                if self.ranks.get(first.model_key) != self.ranks.get(second.model_key):
+                    mismatches += 1
+        self.assertEqual(pairs, 86)
+        self.assertGreater(mismatches, 0)
+        # a concrete witness: at least one model mutually tied with jamba carries a rank
+        # different from jamba's own
+        jamba = self.by_key["jamba-reasoning-3b-q4_k_m"]
+        jamba_rank = self.ranks["jamba-reasoning-3b-q4_k_m"]
+        self.assertTrue([key for key in jamba.tied_with
+                         if self.ranks.get(key) != jamba_rank])
 
     def test_fits_is_never_true_for_the_measured_models(self):
         fits = [item.fits for item in self.scores]

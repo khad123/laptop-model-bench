@@ -24,6 +24,12 @@ Conventions, each traced to the design spec:
   panel, or format compliance < 50% on Standard-100 (R27). The flag annotates; the row stays.
 * ``tie_groups`` returns connected components (display clusters); ``tied_with`` is the
   pairwise tie relation used by ``competition_rank``. See ``tie_groups``'s docstring.
+* Spec 6.1: records are aggregated only within one ``comparable_group``. A metric whose
+  records span two groups selects neither (``_sole_record``) rather than taking the first by
+  sort order; ``audit`` reports the conflict so the skipped value is not silent.
+* Truncation (spec 12.5) is an inferred share carried beside the store as
+  ``TruncationStat`` and passed to ``score_models``; a caller that omits it gets ``None``,
+  never a fabricated zero.
 * The index interval used by the tie rule is ``quality_index +- quality_index_se``. The
   propagated input is already a 95% half-width (each category half-width is 1.96 x SE), so
   the result is the index's 95% half-width and the interval is ``index +- se``, not
@@ -38,13 +44,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import stats
-from .evidence import EvidenceRecord
+from .evidence import EvidenceRecord, TruncationStat
 
 INDEX_CATEGORIES: tuple[str, ...] = ("evalplus", "gsm8k", "arc_challenge", "hellaswag",
                                      "practical")
 UNUSABLE_LOOP_RATE = 0.5
 UNUSABLE_FORMAT_COMPLIANCE = 0.5
+#: Spec 5.7's two thresholds live together: the fit budget and the headroom warning band.
 RAM_BUDGET_GIB = 7.4
+HEADROOM_WARNING_GIB = 1.0
 LOW_POWER_N = 30
 LOW_POWER_NOTE = "low power: n<30 cannot resolve differences under ~18pp"
 
@@ -96,16 +104,27 @@ class ModelScore:
     loop_stop_rate: float | None
     loop_stop_counts: str | None
     format_compliance: float | None
+    truncation_rate: float | None
+    truncation_note: str
     unusable: bool
     unusable_reason: str
 
 
-def score_models(records: list[EvidenceRecord]) -> list[ModelScore]:
-    """Return one ``ModelScore`` per model key, ordered by ``model_key``."""
+def score_models(records: list[EvidenceRecord],
+                 truncation: dict[str, TruncationStat] | None = None) -> list[ModelScore]:
+    """Return one ``ModelScore`` per model key, ordered by ``model_key``.
+
+    ``truncation`` is spec 12.5's inferred share per model, keyed by ``model_key``. It is a
+    derived inference carried beside the evidence store rather than a stored measurement, so
+    it is an explicit optional input here rather than another record: a caller that omits it
+    gets ``None`` (shown as the em dash), never a fabricated zero.
+    """
     grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records:
         grouped.setdefault(record.model_key, []).append(record)
-    scored = [_score_model(key, grouped[key]) for key in sorted(grouped)]
+    truncation_by_key = truncation or {}
+    scored = [_score_model(key, grouped[key], truncation_by_key.get(key))
+              for key in sorted(grouped)]
     return [replace(score, tied_with=_tied_with(score, scored)) for score in scored]
 
 
@@ -159,9 +178,14 @@ def competition_rank(scores: list[ModelScore]) -> dict[str, int]:
     """Return a competition rank per ranked model, keyed by ``model_key``.
 
     A model's rank is one plus the number of models that are **not** mutually tied with it
-    (``tied_with``) and score strictly higher, so mutually-tied models share a rank while a
-    cluster bridged only transitively does not collapse into one rank. Models without a
-    ``quality_index`` cannot be ranked and are absent from the result.
+    (``tied_with``) and score strictly higher. Only one direction is a fact: models that
+    share a rank are mutually tied. The converse is **false** and must not be claimed - the
+    tie relation is not transitive, so two mutually-tied models can receive different ranks
+    (verified on the real store: 20 of its 86 mutually-tied pairs receive different ranks, so
+    no total order over that relation is fully honest). The rank is a display ordinal
+    subordinate to the pairwise ``tied_with`` claim, never a tie claim of its own.
+
+    Models without a ``quality_index`` cannot be ranked and are absent from the result.
     """
     ranked = sorted((score for score in scores if score.quality_index is not None),
                     key=lambda score: score.model_key)
@@ -174,7 +198,8 @@ def competition_rank(scores: list[ModelScore]) -> dict[str, int]:
     }
 
 
-def _score_model(model_key: str, records: list[EvidenceRecord]) -> ModelScore:
+def _score_model(model_key: str, records: list[EvidenceRecord],
+                 truncation: TruncationStat | None = None) -> ModelScore:
     ordered = sorted(records, key=lambda item: (item.axis, item.metric,
                                                 item.source_path, item.source_mtime))
     categories = _categories(ordered)
@@ -224,17 +249,20 @@ def _score_model(model_key: str, records: list[EvidenceRecord]) -> ModelScore:
         loop_stop_rate=loop_stop_rate,
         loop_stop_counts=(loop_counts.notes or None) if loop_counts else None,
         format_compliance=format_compliance,
+        truncation_rate=None if truncation is None else truncation.rate,
+        truncation_note="" if truncation is None else truncation.notes,
         unusable=bool(reasons),
         unusable_reason="; ".join(reasons),
     )
 
 
 def _categories(records: list[EvidenceRecord]) -> dict[str, CategoryScore]:
-    by_name: dict[str, EvidenceRecord] = {}
+    grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records:
         if record.axis == _QUALITY and record.metric in INDEX_CATEGORIES:
-            by_name.setdefault(record.metric, record)
-    return {name: _category(name, by_name.get(name)) for name in INDEX_CATEGORIES}
+            grouped.setdefault(record.metric, []).append(record)
+    return {name: _category(name, _sole_record(grouped.get(name, [])))
+            for name in INDEX_CATEGORIES}
 
 
 def _category(name: str, record: EvidenceRecord | None) -> CategoryScore:
@@ -266,10 +294,26 @@ def _as_percent(interval: tuple[float, float] | None) -> tuple[float, float] | N
 
 def _metric_record(records: list[EvidenceRecord], axis: str, metric: str
                    ) -> EvidenceRecord | None:
-    for record in records:
-        if record.axis == axis and record.metric == metric:
-            return record
-    return None
+    return _sole_record([record for record in records
+                         if record.axis == axis and record.metric == metric])
+
+
+def _sole_record(records: list[EvidenceRecord]) -> EvidenceRecord | None:
+    """Return the one record usable for aggregation, or None when comparable groups conflict.
+
+    Spec 6.1: records are only ever aggregated when their ``comparable_group`` matches. When
+    two records share an ``(axis, metric)`` but differ in ``comparable_group`` - for example
+    the planned ``evalplus`` vs ``evalplus-164`` split of spec 12.3 - the selection skips them
+    rather than silently taking the first by sort order, so an incompatible protocol can never
+    be averaged into a number. ``audit`` reports the pair so the gap is visible, not silent.
+
+    ``records`` is pre-sorted by the caller, so the ordering here is deterministic.
+    """
+    if not records:
+        return None
+    if len({record.comparable_group for record in records}) > 1:
+        return None
+    return records[0]
 
 
 def _model_label(records: list[EvidenceRecord]) -> str:

@@ -232,6 +232,20 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(fits.count(None), FITS_NONE)
         self.assertEqual(fits.count(True), 0)
 
+    def test_page_carries_the_historical_and_separate_protocol_groups(self):
+        """R45: spec 13's two systems and spec 12.3's coding runs are visible and unmerged."""
+        self.assertEqual(self.page.count('id="historical-table-'), 3)
+        self.assertIn("Label-only (spec 13)", self.page)
+        for label in ("v1.1", "Phase 9", "EvalPlus-164"):
+            self.assertIn(label, self.page)
+
+    def test_page_carries_the_inferred_truncation_column(self):
+        """R44: the truncation column exists and is labelled inferred, valued per model."""
+        self.assertIn("Truncation (inferred)", self.page)
+        rates = [model["truncation_rate"] for model in self.models]
+        self.assertEqual(sum(1 for rate in rates if rate is not None), FITS_FALSE)
+        self.assertEqual(sum(1 for rate in rates if rate is None), FITS_NONE)
+
 
 if __name__ == "__main__":
     unittest.main()
