@@ -27,6 +27,10 @@ Conventions this module exists to keep honest:
   (R48): the legacy artifacts record only peak swap *used*, which is kernel housekeeping on
   this zram machine, so their verdict is ``indeterminate`` and its reason is shown in the
   cell - never ``does not fit``, and never collapsed with the ``not measured`` em dash.
+* The ``fits`` boolean is kept only for compatibility. It is ``None`` for every row in this
+  dataset because no row carries a supportable verdict, so it is deliberately empty in the
+  CSV/JSON; a reader should read ``fit_verdict`` and treat a blank ``fits`` as "no verdict
+  asserted", not as "fits = no".
 * ``audit.find_audit_findings`` returns defects **and** reassurance rows in one list,
   distinguished only by ``kind``; ``candidate_cleared`` is routed to its own section (R40).
 * A missing measurement renders as an em dash and is never coerced to zero (12.1).
@@ -1085,7 +1089,9 @@ def _fits_cell(item: score.ModelScore) -> str:
     if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE:
         return (f'{MISSING} <span class="fit indet">indeterminate</span> '
                 f'<span class="n">\u2014 {_esc(item.fit_reason)}</span>')
-    return (f'{MISSING} <span class="n">not measured \u2014 {_esc(item.fit_reason)}</span>')
+    if item.fit_verdict == score.FIT_VERDICT_NOT_MEASURED:
+        return (f'{MISSING} <span class="n">not measured \u2014 {_esc(item.fit_reason)}</span>')
+    raise ValueError(f"unknown fit_verdict: {item.fit_verdict!r}")
 
 
 def _swap_cell(item: score.ModelScore) -> str:

@@ -377,6 +377,39 @@ class FitAndUsabilityTests(unittest.TestCase):
         self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
         self.assertIn("available RAM", ms.fit_reason)
 
+    def test_indeterminate_reason_names_only_the_missing_key_when_swap_in_is_absent(self):
+        # swap_in present, available RAM absent -> the reason must not claim swap-in missing
+        records = (_model("half", {"evalplus": (21, 30)})
+                   + [_record("half", "resource", "peak_rss_gib", 3.0),
+                      _record("half", "resource", "swap_in_gib", 0.001)])
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        self.assertIn("available RAM", ms.fit_reason)
+        self.assertNotIn("swap-in", ms.fit_reason)
+        self.assertNotIn("legacy", ms.fit_reason)
+
+    def test_indeterminate_reason_names_only_the_missing_key_when_available_ram_is_absent(self):
+        # available RAM present, swap_in absent -> the reason must not claim RAM missing
+        records = (_model("half", {"evalplus": (21, 30)})
+                   + [_record("half", "resource", "peak_rss_gib", 3.0),
+                      _record("half", "resource", "available_ram_gib", 6.0)])
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        self.assertIn("swap-in", ms.fit_reason)
+        self.assertNotIn("available RAM", ms.fit_reason)
+        self.assertNotIn("legacy", ms.fit_reason)
+
+    def test_legacy_both_keys_absent_keeps_the_legacy_reason(self):
+        records = (_model("legacy", {"evalplus": (21, 30)})
+                   + [_record("legacy", "resource", "peak_rss_gib", 3.0),
+                      _record("legacy", "resource", "peak_swap_used_gib", 1.5)])
+        ms = score.score_models(records)[0]
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        self.assertIn("legacy artifact", ms.fit_reason)
+        self.assertIn("kernel housekeeping", ms.fit_reason)
+
     def test_peak_swap_used_gib_is_read_from_its_metric_record(self):
         # R18/R37: the swap figure comes from its own metric name, and is None (never zero)
         # when the run recorded no swap metric. R48: it no longer decides the fit verdict.

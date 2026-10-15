@@ -195,7 +195,7 @@ class TelemetryRecordTests(unittest.TestCase):
             records = evidence.load_standard100(path, {})
         swap = next(r for r in records if r.metric == "peak_swap_used_gib")
         self.assertEqual(swap.axis, "resource")
-        self.assertEqual(swap.unit, "gib")
+        self.assertEqual(swap.unit, "GiB")
         self.assertEqual(swap.value, 2.454002)
 
     def test_peak_swap_used_gib_is_absent_when_the_key_is_missing(self):

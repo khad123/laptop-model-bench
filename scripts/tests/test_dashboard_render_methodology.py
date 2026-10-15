@@ -39,8 +39,19 @@ class MethodologyModuleTests(unittest.TestCase):
     def test_swap_sentence_states_absence_rather_than_claiming_a_fit(self):
         text = _block([_record("a", "quality", "evalplus", 70.0)])
         self.assertIn("no run in this store recorded a swap figure", text)
-        self.assertIn("no fit verdict can be asserted", text)
+        self.assertIn("no fit verdict is asserted", text)
         self.assertIn("is absent", text)
+
+    def test_absent_swap_sentence_does_not_claim_a_specific_verdict(self):
+        # a model with RSS but no swap metric is "indeterminate", not "not measured", so the
+        # sentence must not assert that every model is "not measured"
+        records = [_record("a", "resource", "peak_rss_gib", 3.0)]
+        scores = score.score_models(records)
+        self.assertEqual(scores[0].fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        sentence = render_methodology._swap_sentence([], scores)
+        self.assertIn("no fit verdict is asserted", sentence)
+        self.assertNotIn("not measured", sentence)
+        self.assertNotIn("every model is", sentence)
 
     def test_states_the_corrected_fit_criterion_and_the_corrected_headline(self):
         text = _block([_record("a", "quality", "evalplus", 70.0),

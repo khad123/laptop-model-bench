@@ -548,7 +548,7 @@ def _telemetry_records(run: dict[str, Any], identity: dict[str, Any],
     records = []
     for metric, source, unit in (("peak_rss_gib", run, "GiB"),
                                  ("elapsed_seconds", run, "seconds"),
-                                 ("peak_swap_used_gib", metrics, "gib"),
+                                 ("peak_swap_used_gib", metrics, "GiB"),
                                  ("swap_in_gib", run, "GiB"),
                                  ("available_ram_gib", run, "GiB")):
         if metric in source:

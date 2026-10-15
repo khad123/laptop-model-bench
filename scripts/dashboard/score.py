@@ -89,8 +89,14 @@ _FORMAT_COMPLIANCE = "format_compliance"
 _UNUSABLE_LOOP_REASON = "loop-stop rate >= 50%"
 _UNUSABLE_FORMAT_REASON = "format compliance < 50%"
 _FIT_REASON_NOT_MEASURED = "no Standard-100 resource measurement recorded"
+#: One reason per missing key, so the verdict never claims a cause the run's own records
+#: contradict. The legacy case (both keys absent) keeps the original wording.
 _FIT_REASON_INDETERMINATE = ("legacy artifact records only peak swap used, which cannot "
                              "distinguish kernel housekeeping from memory pressure")
+_FIT_REASON_NO_SWAP_IN = ("run records no swap-in measurement, so a fit verdict cannot be "
+                          "determined")
+_FIT_REASON_NO_AVAILABLE_RAM = ("run records no run-time available RAM, so a fit verdict "
+                                "cannot be determined")
 _FIT_REASON_FITS = ("peak RSS below budget, swap-in negligible against peak RSS, and "
                     "run-time available RAM above peak RSS")
 _PERCENT = 100.0
@@ -386,13 +392,18 @@ def _fit_verdict(peak_rss_gib: float | None, swap_in_gib: float | None,
               and  available_ram_gib > peak_rss_gib
 
     ``peak_rss_gib is None`` (no measurement) yields "not measured"; a measured model whose
-    run lacks the two new fields yields "indeterminate". The two are kept distinct so their
-    em dashes are not read as the same thing.
+    run lacks **either** new field yields "indeterminate", with a reason that names the key
+    actually missing rather than asserting a cause the run's records may contradict. The two
+    are kept distinct so their em dashes are not read as the same thing.
     """
     if peak_rss_gib is None:
         return None, FIT_VERDICT_NOT_MEASURED, _FIT_REASON_NOT_MEASURED
-    if swap_in_gib is None or available_ram_gib is None:
+    if swap_in_gib is None and available_ram_gib is None:
         return None, FIT_VERDICT_INDETERMINATE, _FIT_REASON_INDETERMINATE
+    if swap_in_gib is None:
+        return None, FIT_VERDICT_INDETERMINATE, _FIT_REASON_NO_SWAP_IN
+    if available_ram_gib is None:
+        return None, FIT_VERDICT_INDETERMINATE, _FIT_REASON_NO_AVAILABLE_RAM
     under_budget = peak_rss_gib < RAM_BUDGET_GIB
     negligible = (swap_in_gib <= NEGLIGIBLE_SWAP_IN_FRACTION * peak_rss_gib
                   if peak_rss_gib > 0 else swap_in_gib <= 0)

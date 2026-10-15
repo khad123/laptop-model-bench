@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -735,6 +736,24 @@ class ResourceTests(unittest.TestCase):
         fits = _td_in(row, "fits")
         self.assertIn("\u2717", fits)
         self.assertIn("swap-in", fits)
+
+    def test_all_four_known_verdicts_render(self):
+        markup, _, _ = _render(self._records())
+        cells = {key: _td_in(_table_row(markup, "resource-table", key), "fits")
+                 for key in ("fitter", "unfit", "legacy", "telemetry-less")}
+        self.assertIn("\u2713", cells["fitter"])
+        self.assertIn("\u2717", cells["unfit"])
+        self.assertIn("indeterminate", cells["legacy"])
+        self.assertIn("not measured", cells["telemetry-less"])
+
+    def test_unknown_fit_verdict_raises_rather_than_being_mislabelled(self):
+        # a fifth verdict must fail loudly, not silently render as "not measured"
+        records = (_model("a", _FULL)
+                   + [_record("a", "resource", "peak_rss_gib", 3.0)])
+        item = score.score_models(records)[0]
+        rogue = replace(item, fit_verdict="plausible", fit_reason="invented")
+        with self.assertRaises(ValueError):
+            render._fits_cell(rogue)
 
     def test_no_fit_verdict_is_asserted_in_the_methodology_or_the_cells(self):
         markup, _, _ = _render(self._records())

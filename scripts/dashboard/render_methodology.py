@@ -14,8 +14,9 @@ def _percent(fraction: float) -> str:
 def _swap_sentence(swap: list[float], scores: list[score.ModelScore]) -> str:
     """Return the corrected swap/fit sentence (R48), never a claim the data cannot support."""
     if not swap:
-        return ("no run in this store recorded a swap figure at all, so no fit verdict can be "
-                "asserted: every model is \u201cnot measured\u201d rather than fit or not fit.")
+        return ("no run in this store recorded a swap figure, so no fit verdict is asserted "
+                "for any model in this dataset; the resource table states the reason per "
+                "model rather than naming a verdict.")
     low, high = min(swap), max(swap)
     indeterminate = sum(1 for item in scores
                         if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE)
