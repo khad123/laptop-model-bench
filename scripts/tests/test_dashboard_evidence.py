@@ -222,5 +222,234 @@ class TelemetryRecordTests(unittest.TestCase):
         self.assertFalse(any(r.axis == "quality" for r in records))
 
 
+_STANDARD100_DIR = ("results", "standard-100-v1", "all-models-20261005")
+_QUICK_SCREEN_DIR = ("results", "external-four-suite", "quick-screen-20261004")
+_APP_BATCH_DIR = ("results", "local-app-benchmark-python-batch-20261006T045250")
+
+_APP_LOOP_STOPS = {
+    "huggingfacetb_smollm3-3b-iq4_xs": 4,
+    "k2-horizon-0.9b-q4_k_m": 4,
+    "microsoft_phi-4-mini-instruct-q4_k_m": 2,
+    "minicpm5-1b-q4_k_m": 4,
+    "minicpm5-2b-q4_k_m": 3,
+    "ministral-3-3b-reasoning-2512-q4_k_m": 2,
+    "nanbeige4.2-3b-q4_k_m": 0,
+    "neohorse-1-4b.q4_k_m": 0,
+    "qwen3.8-2b-q4_k_m": 5,
+    "qwen_qwen3.5-0.8b-q4_k_m": 3,
+    "qwen_qwen3.5-2b-q4_k_m": 1,
+    "spark-x2.5-1.7b.gguf-q4_k_m": 5,
+    "toolcall-2b-q4_k_m": 5,
+}
+
+
+def _telemetry_tasks(decode, prefill):
+    return [dict(item, generation_tokens_per_second=decode, prompt_tokens_per_second=prefill)
+            for item in _complete_tasks()]
+
+
+def _write_standard100(root, runs):
+    directory = Path(root).joinpath(*_STANDARD100_DIR)
+    summaries = []
+    for alias, model_file, tasks in runs:
+        summaries.append(_summary(alias, tasks))
+        model_dir = directory / alias
+        model_dir.mkdir(parents=True, exist_ok=True)
+        (model_dir / "model.json").write_text(json.dumps({"model_file": model_file}))
+    (directory / "summary.json").write_text(json.dumps(
+        {"benchmark": "standard-100-v1", "manifest_digest": "deadbeefcafe", "smoke": False,
+         "model_summaries": summaries}))
+    return directory
+
+
+def _write_llama_bench(root, run_name, model_file, prefill, decode):
+    directory = Path(root).joinpath(*_QUICK_SCREEN_DIR) / run_name / "llama-bench"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "llama-bench.csv"
+    path.write_text("\n".join([
+        f"$ llama-bench -m /cache/{model_file} -r 3 -o csv",
+        "build_commit,model_filename,n_prompt,n_gen,avg_ts",
+        f"abc123,/cache/{model_file},512,0,{prefill}",
+        f"abc123,/cache/{model_file},0,128,{decode}",
+    ]) + "\n")
+    return path
+
+
+def _write_batch(root, models, runs):
+    directory = Path(root).joinpath(*_APP_BATCH_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": "completed",
+        "counts": {"loop-stopped": sum(status == "loop-stopped" for _, status, _ in runs),
+                   "completed": sum(status == "completed" for _, status, _ in runs)},
+        "models": [{"path": f"/cache/{name}", "label": name} for name in models],
+        "runs": [{"model": f"/cache/{name}", "model_id": evidence.model_key_from_file(name),
+                  "status": status, "html_status": html} for name, status, html in runs],
+    }
+    (directory / "batch-summary.json").write_text(json.dumps(payload))
+    return directory
+
+
+def _app_batch_runs(stops, html_status="partial-html-copy"):
+    runs = []
+    for name in sorted(stops):
+        for index in range(5):
+            stopped = index < stops[name]
+            runs.append((f"{name}.gguf", "loop-stopped" if stopped else "completed",
+                         html_status if stopped else "complete-html-copy"))
+    return runs
+
+
+class SpeedLoaderTests(unittest.TestCase):
+    def test_llama_bench_takes_precedence_and_is_labelled(self):
+        model_file = "K2-Horizon-0.9B-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_llama_bench(tmp, "k2-horizon-0.9b-gguf-k2-horizon-0.9b-q4_k_m",
+                              model_file, 97.33, 24.38)
+            _write_standard100(tmp, [("k2-alias", model_file, _telemetry_tasks(7.0, 28.0))])
+            records = evidence.load_speed(tmp, {})
+        decode = [r for r in records if r.metric == "decode_tokens_per_second"]
+        self.assertEqual(len(decode), 1)
+        self.assertEqual(decode[0].model_key, "k2-horizon-0.9b-q4_k_m")
+        self.assertEqual(decode[0].value, 24.38)
+        self.assertEqual(decode[0].notes, evidence.SPEED_SOURCE_LLAMA_BENCH)
+        self.assertEqual(decode[0].comparable_group, "llama-bench-20261004")
+        self.assertEqual(next(r for r in records if r.metric == "prefill_tokens_per_second").value,
+                         97.33)
+        self.assertNotIn(evidence.SPEED_SOURCE_IN_RUN, {r.notes for r in records})
+
+    def test_in_run_rate_used_when_llama_bench_absent_and_labelled(self):
+        model_file = "K2-Horizon-0.9B-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_standard100(tmp, [("k2-alias", model_file, _telemetry_tasks(7.0, 28.0))])
+            records = evidence.load_speed(tmp, {})
+        self.assertTrue(records)
+        self.assertEqual({r.model_key for r in records}, {"k2-horizon-0.9b-q4_k_m"})
+        self.assertEqual({r.metric for r in records},
+                         {"decode_tokens_per_second", "prefill_tokens_per_second"})
+        for record in records:
+            self.assertEqual(record.notes, evidence.SPEED_SOURCE_IN_RUN)
+            self.assertEqual(record.unit, "tokens/s")
+            self.assertEqual(record.comparable_group, "standard-100-v1")
+        self.assertEqual(next(r for r in records
+                              if r.metric == "decode_tokens_per_second").value, 7.0)
+        self.assertEqual(next(r for r in records
+                              if r.metric == "prefill_tokens_per_second").value, 28.0)
+
+    def test_model_missing_from_llama_bench_is_not_dropped(self):
+        bench_file = "K2-Horizon-0.9B-Q4_K_M.gguf"
+        quiet_file = "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_llama_bench(tmp, "k2-bench", bench_file, 97.0, 24.0)
+            _write_standard100(tmp, [("plain", quiet_file, _complete_tasks())])
+            speeds = evidence.load_speed(tmp, {})
+            store = evidence.build_evidence_store(tmp, {})
+        quiet_key = evidence.model_key_from_file(quiet_file)
+        self.assertEqual({r.model_key for r in speeds}, {"k2-horizon-0.9b-q4_k_m"})
+        self.assertNotIn(quiet_key, {r.model_key for r in speeds})
+        self.assertIn(quiet_key, {r.model_key for r in store})
+        self.assertTrue(all(r.axis != "speed" for r in store if r.model_key == quiet_key))
+
+
+class ReliabilityLoaderTests(unittest.TestCase):
+    def test_loop_stop_counts_come_from_the_batch_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = [f"{name}.gguf" for name in _APP_LOOP_STOPS]
+            _write_batch(tmp, models, _app_batch_runs(_APP_LOOP_STOPS))
+            records = evidence.load_reliability(tmp, {})
+        counts = [r for r in records if r.metric == "loop_stop_counts"]
+        self.assertEqual(len(counts), 13)
+        self.assertEqual(sum(r.value for r in counts), 38)
+        self.assertEqual(sum(r.n for r in counts), 65)
+        notes = {r.model_key: r.notes for r in counts}
+        self.assertEqual(notes["qwen3.8-2b-q4_k_m"], "5 of 5")
+        self.assertEqual(notes["nanbeige4.2-3b-q4_k_m"], "0 of 5")
+        self.assertEqual(notes["minicpm5-2b-q4_k_m"], "3 of 5")
+
+    def test_rate_is_reported_as_a_fraction_not_a_percentage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_batch(tmp, ["m.gguf"], _app_batch_runs({"m": 2}))
+            records = evidence.load_reliability(tmp, {})
+        rate = next(r for r in records if r.metric == "loop_stop_rate")
+        self.assertEqual(rate.unit, "fraction")
+        self.assertEqual(rate.value, 0.4)
+        self.assertNotEqual(rate.value, 40.0)
+        self.assertEqual(next(r for r in records
+                              if r.metric == "loop_stop_counts").notes, "2 of 5")
+
+    def test_zero_runs_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_batch(tmp, ["lonely.gguf"], [])
+            records = evidence.load_reliability(tmp, {})
+        rate = next(r for r in records if r.metric == "loop_stop_rate")
+        self.assertIsNone(rate.value)
+        self.assertEqual(rate.n, 0)
+        counts = next(r for r in records if r.metric == "loop_stop_counts")
+        self.assertIsNone(counts.value)
+        self.assertEqual(counts.notes, "0 of 0")
+
+    def test_format_noncompliance_is_inferred_and_labelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_batch(tmp, ["m.gguf"], [
+                ("m.gguf", "completed", "complete-html-copy"),
+                ("m.gguf", "completed", "complete-html-copy"),
+                ("m.gguf", "loop-stopped", "partial-html-copy"),
+                ("m.gguf", "loop-stopped", "partial-html-copy"),
+                ("m.gguf", "loop-stopped", "not-html"),
+            ])
+            records = evidence.load_reliability(tmp, {})
+        record = next(r for r in records if r.metric == "format_noncompliance_rate")
+        self.assertEqual(record.unit, "fraction")
+        self.assertEqual(record.value, 0.6)
+        self.assertIn("inferred", record.notes)
+
+    def test_app_batch_and_standard100_join_on_model_path_not_id(self):
+        alias = "k2-horizon-0.9b-gguf-k2-horizon-0.9b-q4_k_m"
+        model_file = "K2-Horizon-0.9B-Q4_K_M.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = _write_standard100(tmp, [(alias, model_file, _complete_tasks())])
+            _write_batch(tmp, [model_file], [(model_file, "loop-stopped", "partial-html-copy")])
+            quality = evidence.load_standard100(directory, {})
+            reliability = evidence.load_reliability(tmp, {})
+        standard_key = quality[0].model_key
+        batch_key = reliability[0].model_key
+        self.assertEqual(standard_key, "k2-horizon-0.9b-q4_k_m")
+        self.assertEqual(batch_key, "k2-horizon-0.9b-q4_k_m")
+        self.assertEqual(standard_key, batch_key)
+        self.assertNotEqual(standard_key, evidence.model_key_from_file(alias))
+
+
+class EvidenceStoreTests(unittest.TestCase):
+    def test_store_is_sorted_by_model_axis_metric_and_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_standard100(tmp, [("k2-alias", "K2-Horizon-0.9B-Q4_K_M.gguf",
+                                      _telemetry_tasks(7.0, 28.0))])
+            _write_llama_bench(tmp, "k2-bench", "K2-Horizon-0.9B-Q4_K_M.gguf", 97.0, 24.0)
+            _write_batch(tmp, ["K2-Horizon-0.9B-Q4_K_M.gguf"],
+                         [("K2-Horizon-0.9B-Q4_K_M.gguf", "loop-stopped", "partial-html-copy")])
+            first = evidence.build_evidence_store(tmp, {})
+            second = evidence.build_evidence_store(tmp, {})
+        keys = [(r.model_key, r.axis, r.metric) for r in first]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(first, second)
+        self.assertTrue(any(r.axis == "reliability" for r in first))
+        self.assertTrue(any(r.axis == "speed" for r in first))
+        self.assertTrue(any(r.axis == "quality" for r in first))
+        self.assertTrue(any(r.axis == "resource" for r in first))
+
+    def test_model_absent_from_the_batch_keeps_its_other_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_standard100(tmp, [("jamba", "jamba-reasoning-3b-Q4_K_M.gguf",
+                                      _telemetry_tasks(5.0, 20.0))])
+            _write_batch(tmp, ["K2-Horizon-0.9B-Q4_K_M.gguf"],
+                         [("K2-Horizon-0.9B-Q4_K_M.gguf", "completed", "complete-html-copy")])
+            store = evidence.build_evidence_store(tmp, {})
+        self.assertEqual({r.model_key for r in store if r.axis == "reliability"},
+                         {"k2-horizon-0.9b-q4_k_m"})
+        jamba = [r for r in store if r.model_key == "jamba-reasoning-3b-q4_k_m"]
+        self.assertTrue(jamba)
+        self.assertTrue(all(r.axis != "reliability" for r in jamba))
+
+
 if __name__ == "__main__":
     unittest.main()

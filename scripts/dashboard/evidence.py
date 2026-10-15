@@ -7,10 +7,15 @@ same plain file name. ``installed``/``model_path`` come from ``cache_paths[model
 When ``model.json`` is missing or unreadable the loader falls back to the on-disk
 basename, then the recorded file name and alias, and conservatively reports
 ``installed=False`` with the reason in ``notes`` rather than guessing.
+
+The speed and reliability loaders take the project root -- the directory containing
+``results/`` -- and locate their artifacts under it, so ``build_evidence_store`` can drive
+all three from one argument.
 """
 
 from __future__ import annotations
 
+import csv
 import datetime
 import json
 import re
@@ -31,6 +36,20 @@ CANONICAL_CATEGORIES: dict[str, str] = {name: name for name in _CATEGORY_COUNTS}
 
 _BENCHMARK = "standard-100-v1"
 _OVERALL_METRIC = "quality_index_overall"
+SPEED_SOURCE_LLAMA_BENCH = "llama-bench"
+SPEED_SOURCE_IN_RUN = "standard-100-in-run"
+
+_PREFILL = "prefill_tokens_per_second"
+_DECODE = "decode_tokens_per_second"
+_LLAMA_BENCH_GROUP = "llama-bench-20261004"
+_RESULTS = "results"
+_QUICK_SCREEN = "external-four-suite/quick-screen-20261004"
+_STANDARD100_RUN = "standard-100-v1/all-models-20261005"
+_APP_BATCH_RUN = "local-app-benchmark-python-batch-20261006T045250"
+_APP_BATCH_SUMMARY = f"{_APP_BATCH_RUN}/batch-summary.json"
+_APP_BATCH_VERSION = "20261006T045250"
+_APP_PROTOCOL = "app-generation"
+
 _FOUR_CHOICE = frozenset({"arc_challenge", "hellaswag"})
 _UNUSABLE = re.compile(r"[^a-z0-9._-]")
 _FALLBACK_NOTE = "model.json unavailable; installed unresolved"
@@ -97,6 +116,85 @@ def load_standard100(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRe
         records.extend(_quality_records(run, identity, fallback_note))
         records.extend(_telemetry_records(run, identity, fallback_note))
     return records
+
+
+def load_speed(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
+    """Return one speed record per available metric for every measured model.
+
+    ``root`` is the project root -- the directory containing ``results/``. llama-bench CSV
+    output under ``results/external-four-suite/quick-screen-20261004`` is preferred; a model
+    without it falls back to the Standard-100 in-run averages. Every record's ``notes`` is
+    exactly its source label and ``metric`` is one of ``prefill_tokens_per_second`` /
+    ``decode_tokens_per_second`` regardless of source, so a consumer picks the source by
+    reading ``notes``. A model with neither source is not dropped from the store: its
+    quality and resource records keep it in the Pareto universe.
+    """
+    results = Path(root) / _RESULTS
+    bench = _llama_bench_speeds(results, cache_paths)
+    in_run = _standard100_speeds(results, cache_paths)
+    records: list[EvidenceRecord] = []
+    for key in sorted(set(bench) | set(in_run)):
+        source = bench.get(key) or in_run.get(key) or {}
+        for metric in (_PREFILL, _DECODE):
+            if metric in source:
+                records.append(source[metric])
+    return records
+
+
+def load_reliability(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
+    """Return loop-stop and format-compliance records for the app-generation batch.
+
+    ``root`` is the project root. A run is keyed on ``model_id``, falling back to the real
+    file name recorded in ``model``; both yield the slug the other protocols use, so a model
+    keeps one ``model_key`` across every axis. The universe is the batch's declared
+    ``models`` list, so a model with no runs yields ``value=None`` rather than dividing by
+    zero. Format non-compliance is inferred from ``html_status`` and says so in ``notes``.
+    """
+    path = Path(root) / _RESULTS / _APP_BATCH_SUMMARY
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    source_path = str(path)
+    source_mtime = _source_mtime(path)
+    runs: dict[str, list[dict[str, Any]]] = {}
+    for run in data.get("runs") or []:
+        runs.setdefault(_app_batch_key(run), []).append(run)
+    universe = _app_batch_universe(data.get("models") or [], runs)
+    records: list[EvidenceRecord] = []
+    for key in sorted(universe):
+        group = runs.get(key, [])
+        total = len(group)
+        stops = sum(entry.get("status") == "loop-stopped" for entry in group)
+        noncompliant = sum(not _html_complete(entry.get("html_status")) for entry in group)
+        identity = _batch_identity(key, universe[key], cache_paths, source_path, source_mtime)
+        inferred = (f"inferred from html_status; {noncompliant} of {total} runs lack "
+                    "a complete html copy")
+        if total:
+            records.append(_reliability_record(identity, "loop_stop_rate",
+                                               round(stops / total, 4), "fraction", total, None))
+            records.append(_reliability_record(identity, "format_noncompliance_rate",
+                                               round(noncompliant / total, 4), "fraction", total,
+                                               None, inferred))
+        else:
+            records.append(_reliability_record(identity, "loop_stop_rate",
+                                               None, "fraction", 0, None))
+            records.append(_reliability_record(identity, "format_noncompliance_rate", None,
+                                               "fraction", 0, None,
+                                               "inferred from html_status; no runs recorded"))
+        records.append(_reliability_record(identity, "loop_stop_counts",
+                                           float(stops) if total else None, "count", total,
+                                           stops if total else None, f"{stops} of {total}"))
+    return records
+
+
+def build_evidence_store(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
+    """Return the whole evidence stream, ordered by ``(model_key, axis, metric)``."""
+    root = Path(root)
+    records = (load_standard100(root / _RESULTS / _STANDARD100_RUN, cache_paths)
+               + load_speed(root, cache_paths)
+               + load_reliability(root, cache_paths))
+    return sorted(records, key=lambda record: (record.model_key, record.axis, record.metric))
 
 
 def _is_valid_run(run: dict[str, Any]) -> bool:
@@ -229,3 +327,158 @@ def _number(value: Any) -> float | None:
 def _source_mtime(path: Path) -> str:
     stamp = datetime.datetime.fromtimestamp(path.stat().st_mtime, tz=datetime.timezone.utc)
     return stamp.isoformat(timespec="seconds")
+
+
+def _speed_record(identity: dict[str, Any], metric: str, value: float,
+                  notes: str) -> EvidenceRecord:
+    return EvidenceRecord(**identity, axis="speed", metric=metric, value=value, unit="tokens/s",
+                          correct=None, n=None, num_choices=None, notes=notes)
+
+
+def _llama_bench_speeds(results: Path, cache_paths: dict[str, str]
+                      ) -> dict[str, dict[str, EvidenceRecord]]:
+    speeds: dict[str, dict[str, EvidenceRecord]] = {}
+    for csv_path in sorted((results / _QUICK_SCREEN).glob("*/llama-bench/llama-bench.csv")):
+        parsed = _parse_llama_bench(csv_path)
+        if parsed is None:
+            continue
+        model_file, values = parsed
+        key = model_key_from_file(model_file)
+        if key in speeds:
+            continue
+        model_path = cache_paths.get(model_file)
+        identity = {
+            "model_key": key,
+            "model_label": model_file,
+            "model_file": model_file,
+            "model_path": model_path,
+            "protocol": SPEED_SOURCE_LLAMA_BENCH,
+            "protocol_version": _LLAMA_BENCH_GROUP,
+            "comparable_group": _LLAMA_BENCH_GROUP,
+            "source_path": str(csv_path),
+            "source_mtime": _source_mtime(csv_path),
+            "installed": model_path is not None,
+        }
+        speeds[key] = {metric: _speed_record(identity, metric, value, SPEED_SOURCE_LLAMA_BENCH)
+                       for metric, value in values.items()}
+    return speeds
+
+
+def _parse_llama_bench(csv_path: Path) -> tuple[str, dict[str, float]] | None:
+    """Return ``(model_file, {metric: avg_ts})`` from one llama-bench CSV run.
+
+    Output is a command line followed by a ``build_commit,`` header and one row per
+    (n_prompt, n_gen) test; prefill rows generate nothing and decode rows prompt nothing.
+    """
+    try:
+        lines = csv_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    header = next((index for index, line in enumerate(lines) if line.startswith("build_commit,")),
+                  None)
+    if header is None:
+        return None
+    model_file = ""
+    values: dict[str, float] = {}
+    for row in csv.DictReader(lines[header:]):
+        filename = Path(str(row.get("model_filename") or "")).name
+        if filename:
+            model_file = model_file or filename
+        rate = _csv_number(row.get("avg_ts"))
+        if rate is None:
+            continue
+        prompt = _csv_number(row.get("n_prompt"))
+        generated = _csv_number(row.get("n_gen"))
+        if prompt and not generated:
+            values.setdefault(_PREFILL, rate)
+        elif generated and not prompt:
+            values.setdefault(_DECODE, rate)
+    if not model_file or not values:
+        return None
+    return model_file, {metric: round(value, 2) for metric, value in values.items()}
+
+
+def _standard100_speeds(results: Path, cache_paths: dict[str, str]
+                        ) -> dict[str, dict[str, EvidenceRecord]]:
+    path = results / _STANDARD100_RUN / "summary.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    source_path = str(path)
+    source_mtime = _source_mtime(path)
+    bare = not data.get("model_summaries")
+    speeds: dict[str, dict[str, EvidenceRecord]] = {}
+    for run in data.get("model_summaries") or [data]:
+        run = {**run, "smoke": run.get("smoke", data.get("smoke"))}
+        if not _is_valid_run(run):
+            continue
+        identity, _ = _identity(run, path.parent, bare, cache_paths, source_path, source_mtime)
+        values: dict[str, EvidenceRecord] = {}
+        for metric, field in ((_PREFILL, "prompt_tokens_per_second"),
+                              (_DECODE, "generation_tokens_per_second")):
+            samples = [_number(item.get(field)) for item in run.get("tasks", [])]
+            samples = [sample for sample in samples if sample is not None]
+            if samples:
+                values[metric] = _speed_record(identity, metric,
+                                               round(sum(samples) / len(samples), 2),
+                                               SPEED_SOURCE_IN_RUN)
+        if values:
+            speeds.setdefault(identity["model_key"], values)
+    return speeds
+
+
+def _app_batch_key(run: dict[str, Any]) -> str:
+    model_id = run.get("model_id")
+    if isinstance(model_id, str) and model_id:
+        return model_key_from_file(model_id)
+    filename = Path(str(run.get("model") or "")).name
+    return model_key_from_file(filename) if filename else "unknown"
+
+
+def _app_batch_universe(models: list[Any],
+                        runs: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+    universe: dict[str, str] = {}
+    for entry in models:
+        filename = Path(str(entry.get("path") or "")).name
+        if filename:
+            universe[model_key_from_file(filename)] = filename
+    for key, group in runs.items():
+        if key not in universe:
+            filename = Path(str(group[0].get("model") or "")).name
+            universe[key] = filename or key
+    return universe
+
+
+def _batch_identity(key: str, model_file: str, cache_paths: dict[str, str],
+                    source_path: str, source_mtime: str) -> dict[str, Any]:
+    model_path = cache_paths.get(model_file)
+    return {
+        "model_key": key,
+        "model_label": model_file,
+        "model_file": model_file,
+        "model_path": model_path,
+        "protocol": _APP_PROTOCOL,
+        "protocol_version": _APP_BATCH_VERSION,
+        "comparable_group": _APP_BATCH_RUN,
+        "source_path": source_path,
+        "source_mtime": source_mtime,
+        "installed": model_path is not None,
+    }
+
+
+def _reliability_record(identity: dict[str, Any], metric: str, value: float | None, unit: str,
+                        n: int, correct: int | None, notes: str = "") -> EvidenceRecord:
+    return EvidenceRecord(**identity, axis="reliability", metric=metric, value=value, unit=unit,
+                          correct=correct, n=n, num_choices=None, notes=notes)
+
+
+def _html_complete(status: Any) -> bool:
+    return isinstance(status, str) and status.startswith("complete")
+
+
+def _csv_number(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
