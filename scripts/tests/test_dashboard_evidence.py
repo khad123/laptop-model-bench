@@ -209,6 +209,38 @@ class TelemetryRecordTests(unittest.TestCase):
         metrics = {r.metric for r in records if r.axis == "resource"}
         self.assertEqual(metrics, {"elapsed_seconds"})
 
+    def test_swap_in_and_available_ram_are_resource_records_when_present(self):
+        # R48: the corrected fit criterion reads these two keys when a run provides them
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_summary(tmp, "m.gguf", _complete_tasks(),
+                                  swap_in_gib=0.0013, available_ram_gib=3.9)
+            records = evidence.load_standard100(path, {})
+        swap_in = next(r for r in records if r.metric == "swap_in_gib")
+        available = next(r for r in records if r.metric == "available_ram_gib")
+        self.assertEqual(swap_in.axis, "resource")
+        self.assertEqual(swap_in.value, 0.0013)
+        self.assertEqual(available.axis, "resource")
+        self.assertEqual(available.value, 3.9)
+
+    def test_new_telemetry_is_absent_when_the_keys_are_missing(self):
+        # legacy artifacts lack both keys: no record, so the verdict stays indeterminate
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_summary(tmp, "m.gguf", _complete_tasks(), peak_rss_gib=3.5)
+            records = evidence.load_standard100(path, {})
+        metrics = {r.metric for r in records if r.axis == "resource"}
+        self.assertNotIn("swap_in_gib", metrics)
+        self.assertNotIn("available_ram_gib", metrics)
+
+    def test_up_to_five_resource_records_are_never_singular(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_summary(tmp, "m.gguf", _complete_tasks(), elapsed_seconds=100.0,
+                                  peak_rss_gib=3.5, swap_in_gib=0.0013, available_ram_gib=3.9,
+                                  resource_metrics={"peak_swap_used_gib": 1.5})
+            records = evidence.load_standard100(path, {})
+        metrics = {r.metric for r in records if r.axis == "resource"}
+        self.assertEqual(metrics, {"peak_rss_gib", "elapsed_seconds", "peak_swap_used_gib",
+                                   "swap_in_gib", "available_ram_gib"})
+
     def test_no_speed_records_are_emitted(self):
         # R12: Task 3 is the sole owner of speed records
         tasks = [dict(item, generation_tokens_per_second=5.0, prompt_tokens_per_second=20.0)

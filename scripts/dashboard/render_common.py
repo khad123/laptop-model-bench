@@ -89,6 +89,7 @@ section{margin-bottom:.6rem}
 .fit{font-weight:600}
 .fit.no{color:#922b21}
 .fit.yes{color:#196f3d}
+.fit.indet{color:#9c640c}
 .nofit-row td[data-col="model"]{border-left:3px solid #e74c3c}
 td[data-col="model"],#resource-table td[data-col="model"],
 #reliability-app-table td[data-col="model"],

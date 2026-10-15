@@ -534,17 +534,23 @@ def _telemetry_records(run: dict[str, Any], identity: dict[str, Any],
                        fallback_note: str) -> list[EvidenceRecord]:
     """Return resource records for one model.
 
-    Emits one record per present key, so there may be two or three ``axis="resource"``
-    records (``peak_rss_gib``, ``elapsed_seconds`` and ``peak_swap_used_gib``, the last read
-    from ``resource_metrics``). Consumers must look records up by ``metric`` and never treat
-    "the resource record" as singular.
+    Emits one record per present key, so there may be up to five ``axis="resource"`` records:
+    ``peak_rss_gib``, ``elapsed_seconds`` and ``peak_swap_used_gib`` (the last read from
+    ``resource_metrics``), plus ``swap_in_gib`` and ``available_ram_gib`` when a run records
+    them. The last two are the corrected fit criterion's inputs (R48); legacy artifacts carry
+    neither key, so those models simply have no record for them, which leaves the fit verdict
+    indeterminate rather than false. A key absent means no record; a key present with a null
+    value means a record with ``value=None`` (R10). Consumers must look records up by
+    ``metric`` and never treat "the resource record" as singular.
     """
     metrics = run.get("resource_metrics")
     metrics = metrics if isinstance(metrics, dict) else {}
     records = []
     for metric, source, unit in (("peak_rss_gib", run, "GiB"),
                                  ("elapsed_seconds", run, "seconds"),
-                                 ("peak_swap_used_gib", metrics, "gib")):
+                                 ("peak_swap_used_gib", metrics, "gib"),
+                                 ("swap_in_gib", run, "GiB"),
+                                 ("available_ram_gib", run, "GiB")):
         if metric in source:
             records.append(EvidenceRecord(
                 **identity, axis="resource", metric=metric, value=_number(source.get(metric)),

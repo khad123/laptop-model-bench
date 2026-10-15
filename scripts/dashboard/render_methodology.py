@@ -11,22 +11,64 @@ def _percent(fraction: float) -> str:
     return f"{fraction * 100:.0f}%"
 
 
-def _swap_sentence(swap: list[float], fits: int) -> str:
+def _swap_sentence(swap: list[float], scores: list[score.ModelScore]) -> str:
+    """Return the corrected swap/fit sentence (R48), never a claim the data cannot support."""
     if not swap:
-        return ("no run in this store recorded a swap figure, so the fits flag is unknown "
-                "rather than true.")
+        return ("no run in this store recorded a swap figure at all, so no fit verdict can be "
+                "asserted: every model is \u201cnot measured\u201d rather than fit or not fit.")
     low, high = min(swap), max(swap)
-    return (f"every Standard-100 run records <code>peak_swap_used_gib</code>. The measured "
-            f"runs spilled between {low:.2f} and {high:.2f} GiB of swap, and {fits} of "
-            f"{len(swap)} models fit (peak RSS below {score.RAM_BUDGET_GIB:.1f} GiB and zero "
-            f"swap). Any swap activity flags the model as not fitting (spec 5.7).")
+    indeterminate = sum(1 for item in scores
+                        if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE)
+    not_measured = sum(1 for item in scores
+                       if item.fit_verdict == score.FIT_VERDICT_NOT_MEASURED)
+    return (f"the measured runs record <code>peak_swap_used_gib</code> between {low:.2f} and "
+            f"{high:.2f} GiB, but on this zram machine that figure is kernel housekeeping, not "
+            f"memory pressure, so <strong>no fit verdict is asserted for this dataset</strong>: "
+            f"{indeterminate} models are indeterminate and {not_measured} are not measured.")
+
+
+def _fit_criterion_block() -> list[str]:
+    """Return the corrected fit-criterion prose, the headline correction and the counter-evidence."""
+    return [
+        "<h3>Fit criterion (corrected)</h3>",
+        "<p><strong>No fit verdict is asserted for the existing dataset.</strong> The "
+        "Standard-100 artifacts record only <code>peak_swap_used_gib</code> \u2014 peak swap "
+        "<em>used</em>. On this machine swap is <strong>zram</strong>: compressed RAM, which "
+        "the kernel fills opportunistically with cold anonymous pages <em>because</em> "
+        "compressed swap is cheap. Peak swap used therefore conflates kernel housekeeping "
+        "with real memory pressure, and <code>pswpout</code> is not a pressure signal here. "
+        "Measured live, a 1 GiB model (MiniCPM5-1B) at 1072 MiB peak RSS with 3.9 GiB of RAM "
+        "free still produced ~49 MiB of swap-out with only ~1.3 MiB swapped back in \u2014 "
+        "housekeeping, not pressure. So the truthful verdict for the 14 measured models is "
+        "<strong>indeterminate</strong>, not \u201cdoes not fit\u201d; the 4 models with no "
+        "Standard-100 run are <strong>not measured</strong>. The two are labelled and "
+        "explained differently on the resource table, never collapsed onto one em dash.</p>",
+        "<p>A verdict is asserted <strong>only</strong> when a run records swap-<em>in</em> "
+        "and run-time available RAM, and the criterion is:</p>",
+        f"<pre>fits  iff  peak_rss_gib &lt; {score.RAM_BUDGET_GIB:.1f}\n"
+        f"      and  swap_in_gib &le; {score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak_rss_gib\n"
+        f"      and  available_ram_gib at run time &gt; peak_rss_gib</pre>",
+        f"<p>Swap-in is judged negligible against peak RSS; the threshold is "
+        f"<strong>{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS</strong>, an order of "
+        f"magnitude above the live measurement (~1.3 MiB swap-in against 1072 MiB RSS, about "
+        f"0.1%) so that genuine paging of the working set is still caught. The legacy "
+        f"artifacts carry neither <code>swap_in_gib</code> nor <code>available_ram_gib</code>, "
+        f"so no existing model can satisfy this test.</p>",
+        "<p><strong>Headline corrected.</strong> The honest statement is not that zero of 18 "
+        "models fit: it is that <strong>no model fit alongside a ~5 GiB browser, and the "
+        "fit test could not tell kernel housekeeping from real pressure</strong>. The original "
+        "benchmark ran under memory contention \u2014 Brave held about 5.1 GiB across 13 "
+        "processes \u2014 and a 1 GiB model showing 1.6 GiB of swap is a measurement of "
+        "co-existing with a browser, not of the model. The counter-evidence: under a clean "
+        "baseline MiniCPM5-1B ran cleanly at <strong>147 tok/s prefill / 17.3 tok/s "
+        "decode</strong>, so the hardware is contended, not incapable.</p>",
+    ]
 
 
 def methodology_block(scores: list[score.ModelScore]) -> str:
     """Return the self-explaining methodology and measurement-limits section."""
     swap = [item.peak_swap_used_gib for item in scores
             if item.peak_swap_used_gib is not None]
-    fits = sum(1 for item in scores if item.fits)
     parts = [
         "<h3>Headline quality index</h3>",
         "<p>The headline is the <strong>quality index</strong>: the equal-weight mean of "
@@ -99,8 +141,9 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         "<strong>single-run average</strong> over that run's completed tasks, not a "
         "repeated measurement; each speed cell names its source.</li>",
         f"<li>Swap telemetry <strong>{'exists' if swap else 'is absent'}</strong>: "
-        f"{_swap_sentence(swap, fits)}</li>",
+        f"{_swap_sentence(swap, scores)}</li>",
         "</ul>",
+        *_fit_criterion_block(),
         "<h3>How to read the Pareto, resource, reliability and provenance views</h3>",
         "<ul>",
         "<li><strong>Pareto.</strong> The scatter plots the quality index (y) against "
@@ -118,12 +161,12 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         "<strong>non-swapped</strong> physical memory. The KV cache is already inside that "
         "measurement for the 4096-token runs, so it is not added again (spec 5.7). Headroom "
         f"is {score.RAM_BUDGET_GIB:.1f} GiB minus peak RSS, and headroom below "
-        f"{HEADROOM_WARNING_GIB:.1f} GiB is flagged. A model fits only when peak RSS is "
-        f"under {score.RAM_BUDGET_GIB:.1f} GiB <em>and</em> no swap was used, so a positive "
-        "headroom with a failing fit is explained on the page by the swap figure beside it; "
-        "any swap activity is the conservative not-fitting signal. Swap telemetry is absent "
-        "for models with no Standard-100 run, and their fit is 'not measured' rather than "
-        "true.</li>",
+        f"{HEADROOM_WARNING_GIB:.1f} GiB is flagged. The <em>Fits</em> column shows the "
+        "corrected verdict and, when no verdict can be supported, the reason in full: the "
+        "legacy runs record only peak swap <em>used</em>, so their verdict is "
+        "<strong>indeterminate</strong> rather than \u201cdoes not fit\u201d, and a model "
+        "with no Standard-100 run is <strong>not measured</strong>. The two em dashes mean "
+        "different things and carry different labels.</li>",
         "<li><strong>Reliability.</strong> Rendered per source protocol and never blended "
         "(spec 12.5). The app-generation panel reports loop-stops as <em>N of M</em> counts "
         f"because with {APP_RUNS_PER_MODEL} runs a rate can only move in 20-point steps; the "

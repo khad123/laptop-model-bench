@@ -42,8 +42,9 @@ RECORDS = 213
 TIE_GROUPS = 5
 FINDINGS = 7
 UNUSABLE = 10
-FITS_FALSE = 14
-FITS_NONE = 4
+#: 14 models have a Standard-100 run; 4 do not. Neither group carries a fit verdict (R48).
+MEASURED = 14
+UNMEASURED_MODELS = 4
 LOOP_STOPPED = 38
 LOOP_RUNS = 65
 UNMEASURED = (
@@ -228,9 +229,14 @@ class AcceptanceTests(unittest.TestCase):
                       if model["quality_index"] is None]
         self.assertEqual(set(unmeasured), set(UNMEASURED))
         fits = [model["fits"] for model in self.models]
-        self.assertEqual(fits.count(False), FITS_FALSE)
-        self.assertEqual(fits.count(None), FITS_NONE)
         self.assertEqual(fits.count(True), 0)
+        self.assertEqual(fits.count(False), 0)
+        self.assertEqual(fits.count(None), MODELS)
+        verdicts = [model["fit_verdict"] for model in self.models]
+        self.assertEqual(verdicts.count("fits"), 0)
+        self.assertEqual(verdicts.count("does not fit"), 0)
+        self.assertEqual(verdicts.count("indeterminate"), MEASURED)
+        self.assertEqual(verdicts.count("not measured"), UNMEASURED_MODELS)
 
     def test_page_carries_the_historical_and_separate_protocol_groups(self):
         """R45: spec 13's two systems and spec 12.3's coding runs are visible and unmerged."""
@@ -243,8 +249,8 @@ class AcceptanceTests(unittest.TestCase):
         """R44: the truncation column exists and is labelled inferred, valued per model."""
         self.assertIn("Truncation (inferred)", self.page)
         rates = [model["truncation_rate"] for model in self.models]
-        self.assertEqual(sum(1 for rate in rates if rate is not None), FITS_FALSE)
-        self.assertEqual(sum(1 for rate in rates if rate is None), FITS_NONE)
+        self.assertEqual(sum(1 for rate in rates if rate is not None), MEASURED)
+        self.assertEqual(sum(1 for rate in rates if rate is None), UNMEASURED_MODELS)
 
 
 if __name__ == "__main__":

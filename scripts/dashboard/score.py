@@ -18,8 +18,14 @@ Conventions, each traced to the design spec:
 * Resource records are selected by ``metric`` name, never positionally: a model carries
   three of them and ``elapsed_seconds`` must never be read as a RAM figure (R18).
 * A speed record's ``notes`` field is its source label (R20).
-* ``fits`` needs both limbs of spec 5.7: peak RSS under the budget **and** zero swap during
-  the run. It is ``None`` when either measurement is unknown.
+* ``fits`` is kept as a ``bool | None`` for compatibility, but a verdict is only asserted
+  when the run records swap-*in* and run-time available RAM (R48). Peak swap *used*
+  (``pswpout``) is not a memory-pressure signal on a zram host, where the kernel
+  opportunistically compresses cold anonymous pages because compressed swap is cheap, so the
+  legacy artifacts - which carry only ``peak_swap_used_gib`` - yield ``fits is None`` with
+  ``fit_verdict == "indeterminate"``, never ``False``. ``fit_verdict`` distinguishes the
+  four cases ("fits", "does not fit", "indeterminate", "not measured") and ``fit_reason``
+  names why, so the two ``None`` meanings are never conflated (R43's lesson).
 * ``unusable`` needs either limb of spec 12.6: loop-stop rate >= 50% in the app-generation
   panel, or format compliance < 50% on Standard-100 (R27). The flag annotates; the row stays.
 * ``tie_groups`` returns connected components (display clusters); ``tied_with`` is the
@@ -53,6 +59,18 @@ UNUSABLE_FORMAT_COMPLIANCE = 0.5
 #: Spec 5.7's two thresholds live together: the fit budget and the headroom warning band.
 RAM_BUDGET_GIB = 7.4
 HEADROOM_WARNING_GIB = 1.0
+#: A fit verdict is only asserted when the run records swap-in and run-time available RAM.
+#: Swap-in is "negligible" when it is at most this fraction of peak RSS (R48). The live
+#: measurement that motivated the correction was ~1.3 MiB swap-in against 1072 MiB RSS
+#: (about 0.1%), so 2% admits it with an order of magnitude of margin while still rejecting
+#: a run that paged real working-set pages back in.
+NEGLIGIBLE_SWAP_IN_FRACTION = 0.02
+#: The four fit verdicts. ``fit_verdict`` is the discriminator that keeps "not measured"
+#: and "indeterminate" from being read as the same thing (R43).
+FIT_VERDICT_FITS = "fits"
+FIT_VERDICT_DOES_NOT_FIT = "does not fit"
+FIT_VERDICT_INDETERMINATE = "indeterminate"
+FIT_VERDICT_NOT_MEASURED = "not measured"
 LOW_POWER_N = 30
 LOW_POWER_NOTE = "low power: n<30 cannot resolve differences under ~18pp"
 
@@ -63,11 +81,18 @@ _RESOURCE = "resource"
 _DECODE = "decode_tokens_per_second"
 _PEAK_RSS = "peak_rss_gib"
 _PEAK_SWAP = "peak_swap_used_gib"
+_SWAP_IN = "swap_in_gib"
+_AVAILABLE_RAM = "available_ram_gib"
 _LOOP_RATE = "loop_stop_rate"
 _LOOP_COUNTS = "loop_stop_counts"
 _FORMAT_COMPLIANCE = "format_compliance"
 _UNUSABLE_LOOP_REASON = "loop-stop rate >= 50%"
 _UNUSABLE_FORMAT_REASON = "format compliance < 50%"
+_FIT_REASON_NOT_MEASURED = "no Standard-100 resource measurement recorded"
+_FIT_REASON_INDETERMINATE = ("legacy artifact records only peak swap used, which cannot "
+                             "distinguish kernel housekeeping from memory pressure")
+_FIT_REASON_FITS = ("peak RSS below budget, swap-in negligible against peak RSS, and "
+                    "run-time available RAM above peak RSS")
 _PERCENT = 100.0
 _GIB = 1024 ** 3
 
@@ -99,6 +124,8 @@ class ModelScore:
     peak_rss_gib: float | None
     size_gib: float | None
     fits: bool | None
+    fit_verdict: str
+    fit_reason: str
     headroom_gib: float | None
     peak_swap_used_gib: float | None
     loop_stop_rate: float | None
@@ -216,6 +243,8 @@ def _score_model(model_key: str, records: list[EvidenceRecord],
     decode = _metric_record(ordered, _SPEED, _DECODE)
     peak = _metric_record(ordered, _RESOURCE, _PEAK_RSS)
     swap = _metric_record(ordered, _RESOURCE, _PEAK_SWAP)
+    swap_in = _metric_record(ordered, _RESOURCE, _SWAP_IN)
+    available_ram = _metric_record(ordered, _RESOURCE, _AVAILABLE_RAM)
     loop_rate = _metric_record(ordered, _RELIABILITY, _LOOP_RATE)
     loop_counts = _metric_record(ordered, _RELIABILITY, _LOOP_COUNTS)
     compliance = _metric_record(ordered, _RELIABILITY, _FORMAT_COMPLIANCE)
@@ -227,6 +256,9 @@ def _score_model(model_key: str, records: list[EvidenceRecord],
     reasons = _unusable_reasons(loop_stop_rate, format_compliance)
     model_path = next((item.model_path for item in ordered if item.model_path), None)
     installed = any(item.installed for item in ordered)
+    fits, fit_verdict, fit_reason = _fit_verdict(
+        peak_rss_gib, swap_in.value if swap_in else None,
+        available_ram.value if available_ram else None)
 
     return ModelScore(
         model_key=model_key,
@@ -242,7 +274,9 @@ def _score_model(model_key: str, records: list[EvidenceRecord],
         speed_source=(decode.notes or None) if decode else None,
         peak_rss_gib=peak_rss_gib,
         size_gib=_size_gib(model_path) if installed else None,
-        fits=_fits(peak_rss_gib, peak_swap_used_gib),
+        fits=fits,
+        fit_verdict=fit_verdict,
+        fit_reason=fit_reason,
         headroom_gib=None if peak_rss_gib is None
         else round(RAM_BUDGET_GIB - peak_rss_gib, 4),
         peak_swap_used_gib=peak_swap_used_gib,
@@ -334,15 +368,47 @@ def _unusable_reasons(loop_stop_rate: float | None, format_compliance: float | N
     return reasons
 
 
-def _fits(peak_rss_gib: float | None, peak_swap_used_gib: float | None) -> bool | None:
-    """Return spec 5.7's fit flag, or None when either measured input is unknown.
+def _fit_verdict(peak_rss_gib: float | None, swap_in_gib: float | None,
+                 available_ram_gib: float | None) -> tuple[bool | None, str, str]:
+    """Return ``(fits, fit_verdict, fit_reason)`` for the corrected spec 5.7 rule (R48).
 
-    Fits requires **both** limbs: peak RSS under the budget **and** no swap during the run.
-    KV cache is not added - it is already inside the measured peak.
+    A verdict is asserted **only** when the run records swap-*in* and run-time available RAM.
+    Peak swap *used* (``pswpout``) is deliberately not used: on a zram host the kernel
+    opportunistically compresses cold anonymous pages precisely because compressed swap is
+    cheap, so swap-out tracks kernel housekeeping, not memory pressure. The legacy artifacts
+    carry only ``peak_swap_used_gib``, so for them the honest result is an indeterminate
+    verdict, never ``False``.
+
+    The corrected criterion is::
+
+        fits  iff  peak_rss_gib < RAM_BUDGET_GIB
+              and  swap_in_gib <= NEGLIGIBLE_SWAP_IN_FRACTION * peak_rss_gib
+              and  available_ram_gib > peak_rss_gib
+
+    ``peak_rss_gib is None`` (no measurement) yields "not measured"; a measured model whose
+    run lacks the two new fields yields "indeterminate". The two are kept distinct so their
+    em dashes are not read as the same thing.
     """
-    if peak_rss_gib is None or peak_swap_used_gib is None:
-        return None
-    return peak_rss_gib < RAM_BUDGET_GIB and peak_swap_used_gib == 0
+    if peak_rss_gib is None:
+        return None, FIT_VERDICT_NOT_MEASURED, _FIT_REASON_NOT_MEASURED
+    if swap_in_gib is None or available_ram_gib is None:
+        return None, FIT_VERDICT_INDETERMINATE, _FIT_REASON_INDETERMINATE
+    under_budget = peak_rss_gib < RAM_BUDGET_GIB
+    negligible = (swap_in_gib <= NEGLIGIBLE_SWAP_IN_FRACTION * peak_rss_gib
+                  if peak_rss_gib > 0 else swap_in_gib <= 0)
+    headroom = available_ram_gib > peak_rss_gib
+    failures = []
+    if not under_budget:
+        failures.append(f"peak RSS {peak_rss_gib:.2f} GiB \u2265 {RAM_BUDGET_GIB:.1f} GiB")
+    if not negligible:
+        failures.append(f"swap-in {swap_in_gib:.3f} GiB exceeds "
+                        f"{NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS")
+    if not headroom:
+        failures.append(f"run-time available RAM {available_ram_gib:.2f} GiB is not above "
+                        f"peak RSS {peak_rss_gib:.2f} GiB")
+    if failures:
+        return False, FIT_VERDICT_DOES_NOT_FIT, "; ".join(failures)
+    return True, FIT_VERDICT_FITS, _FIT_REASON_FITS
 
 
 def _size_gib(model_path: str | None) -> float | None:

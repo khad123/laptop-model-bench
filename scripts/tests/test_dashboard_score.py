@@ -308,37 +308,78 @@ class FitAndUsabilityTests(unittest.TestCase):
         ms = score.score_models(_model("a", {"evalplus": (21, 30)}))[0]
         self.assertIsNone(ms.peak_rss_gib)
         self.assertIsNone(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_NOT_MEASURED)
         self.assertIsNone(ms.headroom_gib)
 
-    def test_fits_false_when_peak_rss_exceeds_budget(self):
-        # 7.6 GiB over the 7.4 budget with zero swap is not a fit
+    def test_legacy_swap_out_data_is_indeterminate_never_does_not_fit(self):
+        # R48: peak swap USED alone cannot support a verdict - it conflates kernel
+        # housekeeping with memory pressure on a zram machine. The honest verdict is
+        # "indeterminate" with a stated reason, and specifically not "does not fit".
+        records = (_model("legacy", {"evalplus": (21, 30)})
+                   + [_record("legacy", "resource", "peak_rss_gib", 5.1394),
+                      _record("legacy", "resource", "peak_swap_used_gib", 2.454002)])
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        self.assertNotEqual(ms.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
+        self.assertTrue(ms.fit_reason)
+
+    def test_not_measured_and_indeterminate_are_distinct(self):
+        # R43's lesson: two em dashes must not mean the same thing
+        measured = score.score_models(
+            _model("a", {"evalplus": (21, 30)})
+            + [_record("a", "resource", "peak_rss_gib", 3.0)])[0]
+        unmeasured = score.score_models(_model("b", {"evalplus": (21, 30)}))[0]
+        self.assertEqual(measured.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
+        self.assertEqual(unmeasured.fit_verdict, score.FIT_VERDICT_NOT_MEASURED)
+        self.assertNotEqual(measured.fit_verdict, unmeasured.fit_verdict)
+        self.assertNotEqual(measured.fit_reason, unmeasured.fit_reason)
+
+    def test_corrected_criterion_fits_when_all_three_limbs_hold(self):
+        # the live measurement R48 rests on: 1072 MiB RSS, ~1.3 MiB swap-in, 3.9 GiB free
+        records = (_model("fit", {"evalplus": (21, 30)})
+                   + [_record("fit", "resource", "peak_rss_gib", 1072 / 1024),
+                      _record("fit", "resource", "peak_swap_used_gib", 49.1 / 1024),
+                      _record("fit", "resource", "swap_in_gib", 1.296 / 1024),
+                      _record("fit", "resource", "available_ram_gib", 3.9)])
+        ms = score.score_models(records)[0]
+        self.assertTrue(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_FITS)
+
+    def test_corrected_criterion_does_not_fit_when_swap_in_is_not_negligible(self):
+        records = (_model("page", {"evalplus": (21, 30)})
+                   + [_record("page", "resource", "peak_rss_gib", 2.0),
+                      _record("page", "resource", "swap_in_gib", 0.5),
+                      _record("page", "resource", "available_ram_gib", 6.0)])
+        ms = score.score_models(records)[0]
+        self.assertFalse(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
+        self.assertIn("swap-in", ms.fit_reason)
+
+    def test_corrected_criterion_does_not_fit_when_rss_exceeds_budget(self):
         records = (_model("over", {"evalplus": (21, 30)})
                    + [_record("over", "resource", "peak_rss_gib", 7.6),
-                      _record("over", "resource", "peak_swap_used_gib", 0.0),
-                      _record("over", "resource", "elapsed_seconds", 335.0)])
+                      _record("over", "resource", "swap_in_gib", 0.0),
+                      _record("over", "resource", "available_ram_gib", 0.5)])
         over = score.score_models(records)[0]
-        self.assertEqual(over.peak_rss_gib, 7.6)
         self.assertFalse(over.fits)
+        self.assertEqual(over.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
+        self.assertIn("peak RSS", over.fit_reason)
         self.assertAlmostEqual(over.headroom_gib, -0.2, places=4)
 
-    def test_fits_true_when_rss_is_under_budget_and_swap_is_zero(self):
-        records = (_model("small", {"evalplus": (21, 30)})
-                   + [_record("small", "resource", "peak_rss_gib", 5.1394),
-                      _record("small", "resource", "peak_swap_used_gib", 0.0)])
-        small = score.score_models(records)[0]
-        self.assertTrue(small.fits)
-        self.assertAlmostEqual(small.headroom_gib, 2.2606, places=4)
-
-    def test_fits_false_when_rss_is_small_but_swap_is_nonzero(self):
-        # Phi-4-mini measured 5.1394 GiB RSS but 2.454 GiB swap -> spec 5.7 says it fits not
-        records = (_model("phi", {"evalplus": (21, 30)})
-                   + [_record("phi", "resource", "peak_rss_gib", 5.1394),
-                      _record("phi", "resource", "peak_swap_used_gib", 2.454002)])
-        self.assertFalse(score.score_models(records)[0].fits)
+    def test_corrected_criterion_does_not_fit_without_run_time_ram_headroom(self):
+        records = (_model("tight", {"evalplus": (21, 30)})
+                   + [_record("tight", "resource", "peak_rss_gib", 5.0),
+                      _record("tight", "resource", "swap_in_gib", 0.0),
+                      _record("tight", "resource", "available_ram_gib", 4.0)])
+        ms = score.score_models(records)[0]
+        self.assertFalse(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
+        self.assertIn("available RAM", ms.fit_reason)
 
     def test_peak_swap_used_gib_is_read_from_its_metric_record(self):
-        # R18/R37: three resource records; the swap figure comes from its own metric name,
-        # and is None (never zero) when the run recorded no swap metric
+        # R18/R37: the swap figure comes from its own metric name, and is None (never zero)
+        # when the run recorded no swap metric. R48: it no longer decides the fit verdict.
         records = (_model("phi", {"evalplus": (21, 30)})
                    + [_record("phi", "resource", "elapsed_seconds", 1390.011),
                       _record("phi", "resource", "peak_swap_used_gib", 2.454002),
@@ -346,15 +387,19 @@ class FitAndUsabilityTests(unittest.TestCase):
         phi = score.score_models(records)[0]
         self.assertEqual(phi.peak_swap_used_gib, 2.454002)
         self.assertEqual(phi.peak_rss_gib, 5.1394)
-        self.assertFalse(phi.fits)
+        self.assertIsNone(phi.fits)
+        self.assertEqual(phi.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
         self.assertIsNone(score.score_models(_model("a", {"evalplus": (21, 30)}))[
             0].peak_swap_used_gib)
 
     def test_fits_is_none_when_swap_is_unknown(self):
-        # RSS known but swap never measured -> unknown, never a false True
+        # RSS known but no swap-in/available-RAM telemetry -> indeterminate, never a false
+        # "does not fit" and never a false True
         records = (_model("a", {"evalplus": (21, 30)})
                    + [_record("a", "resource", "peak_rss_gib", 3.0)])
-        self.assertIsNone(score.score_models(records)[0].fits)
+        ms = score.score_models(records)[0]
+        self.assertIsNone(ms.fits)
+        self.assertEqual(ms.fit_verdict, score.FIT_VERDICT_INDETERMINATE)
 
     def test_elapsed_seconds_is_never_read_as_ram(self):
         records = (_model("a", {"evalplus": (21, 30)})
@@ -547,11 +592,18 @@ class RealArtifactRankTests(unittest.TestCase):
         self.assertTrue([key for key in jamba.tied_with
                          if self.ranks.get(key) != jamba_rank])
 
-    def test_fits_is_never_true_for_the_measured_models(self):
-        fits = [item.fits for item in self.scores]
-        self.assertEqual(fits.count(True), 0)
-        self.assertEqual(fits.count(False), 14)
-        self.assertEqual(fits.count(None), 4)
+    def test_fit_verdict_counts_are_frozen_on_the_real_store(self):
+        # R48: the legacy artifacts carry only peak swap used, so no verdict is asserted.
+        counts: dict[str, int] = {}
+        for item in self.scores:
+            counts[item.fit_verdict] = counts.get(item.fit_verdict, 0) + 1
+        self.assertEqual(counts, {score.FIT_VERDICT_INDETERMINATE: 14,
+                                  score.FIT_VERDICT_NOT_MEASURED: 4})
+
+    def test_no_fit_verdict_is_asserted_for_the_legacy_artifacts(self):
+        self.assertEqual([item.model_key for item in self.scores if item.fits is not None], [])
+        for item in self.scores:
+            self.assertNotEqual(item.fit_verdict, score.FIT_VERDICT_DOES_NOT_FIT)
 
 
 if __name__ == "__main__":

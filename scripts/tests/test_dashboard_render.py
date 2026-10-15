@@ -673,50 +673,76 @@ class ParetoTests(unittest.TestCase):
 
 class ResourceTests(unittest.TestCase):
     def _records(self):
-        return (_model("spiller", _FULL)
-                + [_record("spiller", "resource", "peak_rss_gib", 5.14),
-                   _record("spiller", "resource", "elapsed_seconds", 1703.0),
-                   _record("spiller", "resource", "peak_swap_used_gib", 2.26)]
-                + _model("roomy", _FULL)
-                + [_record("roomy", "resource", "peak_rss_gib", 2.0),
-                   _record("roomy", "resource", "peak_swap_used_gib", 0.0)]
+        return (_model("legacy", _FULL)
+                + [_record("legacy", "resource", "peak_rss_gib", 5.14),
+                   _record("legacy", "resource", "elapsed_seconds", 1703.0),
+                   _record("legacy", "resource", "peak_swap_used_gib", 2.26)]
+                + _model("fitter", _FULL)
+                + [_record("fitter", "resource", "peak_rss_gib", 2.0),
+                   _record("fitter", "resource", "peak_swap_used_gib", 0.0),
+                   _record("fitter", "resource", "swap_in_gib", 0.0013),
+                   _record("fitter", "resource", "available_ram_gib", 5.0)]
+                + _model("unfit", _FULL)
+                + [_record("unfit", "resource", "peak_rss_gib", 5.14),
+                   _record("unfit", "resource", "peak_swap_used_gib", 2.45),
+                   _record("unfit", "resource", "swap_in_gib", 1.5),
+                   _record("unfit", "resource", "available_ram_gib", 1.0)]
                 + _model("telemetry-less", _FULL))
 
     def test_ram_headroom_is_shown_against_7_4_gib(self):
         markup, _, _ = _render(self._records())
         header = _table(markup, "resource-table").split("</thead>")[0]
         self.assertIn("7.4 GiB", header)
-        row = _table_row(markup, "resource-table", "spiller")
+        row = _table_row(markup, "resource-table", "legacy")
         # 7.4 - 5.14 = 2.26
         self.assertEqual(_text(_td_in(row, "headroom")), "2.26")
 
-    def test_fits_unknown_renders_as_an_em_dash(self):
+    def test_legacy_data_renders_indeterminate_with_a_visible_reason(self):
+        # R48: the verdict the legacy data cannot support must not be asserted as "does not
+        # fit"; it is indeterminate and the reason is visible, not a hover title.
         markup, _, _ = _render(self._records())
-        row = _table_row(markup, "resource-table", "telemetry-less")
+        row = _table_row(markup, "resource-table", "legacy")
         fits = _td_in(row, "fits")
         self.assertTrue(_text(fits).startswith(_MISSING))
+        self.assertIn("indeterminate", fits)
         self.assertNotIn("\u2717", fits)
         self.assertNotIn("\u2713", fits)
-
-    def test_swap_spill_explains_the_nofit_flag_beside_positive_headroom(self):
-        # the single most decision-relevant finding: +2.26 GiB headroom but fits = false
-        markup, _, _ = _render(self._records())
-        row = _table_row(markup, "resource-table", "spiller")
-        self.assertEqual(_text(_td_in(row, "headroom")), "2.26")
-        fits = _td_in(row, "fits")
-        self.assertIn("\u2717", fits)
-        self.assertIn("swap", fits)
-        self.assertIn("2.26", fits)
+        # the reason is on the page, not only in a title attribute
+        self.assertIn("kernel housekeeping", fits)
+        self.assertNotIn("title=", fits)
+        # the swap value is still shown beside the verdict
         self.assertIn("2.26", _td_in(row, "swap"))
 
-    def test_a_model_that_actually_fits_is_marked(self):
+    def test_not_measured_and_indeterminate_render_differently(self):
         markup, _, _ = _render(self._records())
-        row = _table_row(markup, "resource-table", "roomy")
+        indeterminate = _text(_td_in(_table_row(markup, "resource-table", "legacy"), "fits"))
+        not_measured = _text(
+            _td_in(_table_row(markup, "resource-table", "telemetry-less"), "fits"))
+        self.assertIn("indeterminate", indeterminate)
+        self.assertIn("not measured", not_measured)
+        self.assertNotIn("not measured", indeterminate)
+        self.assertNotIn("indeterminate", not_measured)
+        self.assertNotEqual(indeterminate, not_measured)
+
+    def test_corrected_criterion_marks_a_fit(self):
+        markup, _, _ = _render(self._records())
+        row = _table_row(markup, "resource-table", "fitter")
         self.assertIn("\u2713", _td_in(row, "fits"))
-        self.assertNotIn("swap spilled", _td_in(row, "fits"))
+
+    def test_corrected_criterion_marks_a_non_fit_with_its_reason(self):
+        markup, _, _ = _render(self._records())
+        row = _table_row(markup, "resource-table", "unfit")
+        fits = _td_in(row, "fits")
+        self.assertIn("\u2717", fits)
+        self.assertIn("swap-in", fits)
+
+    def test_no_fit_verdict_is_asserted_in_the_methodology_or_the_cells(self):
+        markup, _, _ = _render(self._records())
+        self.assertNotIn("0 of 18 models fit", markup)
+        self.assertIn("could not tell kernel housekeeping from real pressure", markup)
 
     def test_elapsed_seconds_is_never_rendered_as_a_ram_figure(self):
-        # R18: three resource records exist; elapsed_seconds is a duration, not memory
+        # R18: several resource records exist; elapsed_seconds is a duration, not memory
         markup, _, _ = _render(self._records())
         table = _table(markup, "resource-table")
         self.assertNotIn("1703", table)
@@ -1005,15 +1031,22 @@ class RealArtifactRenderTests(unittest.TestCase):
     def test_no_quality_speed_composite_is_the_headline(self):
         self.assertNotIn("composite index", self.markup.lower())
 
-    def test_no_model_fits_and_every_spill_is_visible(self):
-        measured = [item for item in self.scores if item.fits is not None]
+    def test_no_fit_verdict_is_asserted_and_every_spill_is_still_visible(self):
+        # R48: the 14 measured models are indeterminate, not "does not fit"; the 4 with no
+        # Standard-100 run are "not measured". The swap values remain on the page.
+        measured = [item for item in self.scores
+                    if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE]
+        unmeasured = [item for item in self.scores
+                      if item.fit_verdict == score.FIT_VERDICT_NOT_MEASURED]
         self.assertEqual(len(measured), 14)
-        self.assertEqual([item.model_key for item in measured if item.fits], [])
+        self.assertEqual(len(unmeasured), 4)
+        self.assertEqual([item.model_key for item in self.scores if item.fits is not None], [])
         table = _table(self.markup, "resource-table")
+        self.assertNotIn("\u2717", table)
         self.assertEqual(len(_table_rows(self.markup, "resource-table")), 18)
         for item in measured:
             row = _table_row(self.markup, "resource-table", item.model_key)
-            self.assertIn("\u2717", _td_in(row, "fits"))
+            self.assertIn("indeterminate", _td_in(row, "fits"))
             self.assertIn(f"{item.peak_swap_used_gib:.2f}", _td_in(row, "swap"))
 
     def test_pareto_plots_every_model_with_a_speed_and_score(self):

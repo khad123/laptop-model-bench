@@ -23,22 +23,40 @@ def _block(records):
 
 
 class MethodologyModuleTests(unittest.TestCase):
-    def test_swap_sentence_reports_the_measured_range_and_fit_count(self):
-        # two models each spilled swap, so neither fits and the range comes from the data
+    def test_swap_sentence_reports_the_range_and_refuses_a_verdict(self):
+        # R48: both models carry only peak swap used, so neither can be verdicted
         records = [_record("a", "resource", "peak_rss_gib", 3.0),
                    _record("a", "resource", "peak_swap_used_gib", 1.5),
                    _record("b", "resource", "peak_rss_gib", 4.0),
                    _record("b", "resource", "peak_swap_used_gib", 2.5)]
         text = _block(records)
-        self.assertIn("between 1.50 and 2.50 GiB of swap", text)
-        self.assertIn("0 of 2 models fit", text)
+        self.assertIn("between 1.50 and 2.50 GiB", text)
+        self.assertIn("no fit verdict is asserted for this dataset", text)
+        self.assertIn("2 models are indeterminate", text)
         self.assertIn("exists", text)
+        self.assertNotIn("0 of 2 models fit", text)
 
     def test_swap_sentence_states_absence_rather_than_claiming_a_fit(self):
         text = _block([_record("a", "quality", "evalplus", 70.0)])
         self.assertIn("no run in this store recorded a swap figure", text)
-        self.assertIn("unknown rather than true", text)
+        self.assertIn("no fit verdict can be asserted", text)
         self.assertIn("is absent", text)
+
+    def test_states_the_corrected_fit_criterion_and_the_corrected_headline(self):
+        text = _block([_record("a", "quality", "evalplus", 70.0),
+                       _record("a", "resource", "peak_rss_gib", 3.0),
+                       _record("a", "resource", "peak_swap_used_gib", 1.5)])
+        self.assertIn("Fit criterion (corrected)", text)
+        self.assertIn("swap_in_gib", text)
+        self.assertIn("available_ram_gib", text)
+        self.assertIn("2% of peak RSS", text)
+        self.assertIn("zram", text)
+        self.assertIn("pswpout", text)
+        self.assertIn("no model fit alongside a ~5 GiB browser", text)
+        self.assertIn("could not tell kernel housekeeping from real pressure", text)
+        self.assertIn("147 tok/s prefill / 17.3 tok/s decode", text)
+        self.assertNotIn("0 of 18 models fit", text)
+        self.assertNotIn("0 of 1 models fit", text)
 
     def test_states_every_binding_claim_the_views_rely_on(self):
         records = [_record("a", "quality", "evalplus", 70.0),

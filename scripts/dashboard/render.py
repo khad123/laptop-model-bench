@@ -23,6 +23,10 @@ Conventions this module exists to keep honest:
 * ``format_compliance`` is bounded above by 0.70 because the 30 EvalPlus tasks never
   populate ``parsed_answer`` (R26/R28). The methodology block states the ceiling and that
   the 12.6 threshold is applied against the bounded metric.
+* The fit verdict is the four-way ``fit_verdict`` discriminator, not the raw swap figure
+  (R48): the legacy artifacts record only peak swap *used*, which is kernel housekeeping on
+  this zram machine, so their verdict is ``indeterminate`` and its reason is shown in the
+  cell - never ``does not fit``, and never collapsed with the ``not measured`` em dash.
 * ``audit.find_audit_findings`` returns defects **and** reassurance rows in one list,
   distinguished only by ``kind``; ``candidate_cleared`` is routed to its own section (R40).
 * A missing measurement renders as an em dash and is never coerced to zero (12.1).
@@ -93,7 +97,8 @@ CSV_FIELDS: tuple[str, ...] = (
     "coding", "coding_n", "math", "math_n", "knowledge_mcq", "knowledge_mcq_n",
     "practical", "practical_n", "display_rank", "tie_group", "tie_group_size",
     "tied_with_count", "tied_with", "decode_tokens_per_second", "speed_source",
-    "peak_rss_gib", "peak_swap_used_gib", "headroom_gib", "fits", "loop_stop_rate",
+    "peak_rss_gib", "peak_swap_used_gib", "headroom_gib", "fits", "fit_verdict",
+    "fit_reason", "loop_stop_rate",
     "format_compliance", "truncation_rate", "unusable", "unusable_reason",
 )
 
@@ -353,10 +358,16 @@ def resource_table(scores: list[score.ModelScore]) -> str:
     note = (f'<p class="note">Peak RSS is the highest measured non-swapped physical memory '
             f"(spec 5.7); it already includes the KV cache for the 4096-token runs, so the KV "
             f"cache is not added again. Headroom is {score.RAM_BUDGET_GIB:.1f} GiB minus peak "
-            f"RSS; headroom below {HEADROOM_WARNING_GIB:.1f} GiB is flagged. Fits requires "
-            f"both limbs — peak RSS under {score.RAM_BUDGET_GIB:.1f} GiB and zero swap during "
-            f"the run — so where a positive headroom sits beside a failing fit, the swap "
-            f"figure beside it is the explanation.</p>")
+            f"RSS; headroom below {HEADROOM_WARNING_GIB:.1f} GiB is flagged. <strong>No fit "
+            f"verdict is asserted for the legacy data</strong>: those runs record only peak "
+            f"swap <em>used</em>, and on a zram machine that figure is kernel housekeeping, "
+            f"not memory pressure, so their verdict is <strong>indeterminate</strong> and the "
+            f"reason is stated in the cell. A verdict is asserted only when a run records "
+            f"swap-in and run-time available RAM: peak RSS under "
+            f"{score.RAM_BUDGET_GIB:.1f} GiB, swap-in at most "
+            f"{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS, and available RAM above "
+            f"peak RSS. A model with no Standard-100 run is <strong>not measured</strong>, "
+            f"which is a different thing from indeterminate.</p>")
     return (note + '<div class="scroll"><table id="resource-table"><thead><tr>'
             f"{header}</tr></thead><tbody>{rows}</tbody></table></div>")
 
@@ -894,6 +905,8 @@ def _row(ranks: dict[str, int], clusters: dict[str, tuple[str, int]],
         "peak_swap_used_gib": item.peak_swap_used_gib,
         "headroom_gib": item.headroom_gib,
         "fits": item.fits,
+        "fit_verdict": item.fit_verdict,
+        "fit_reason": item.fit_reason,
         "loop_stop_rate": item.loop_stop_rate,
         "format_compliance": item.format_compliance,
         "truncation_rate": item.truncation_rate,
@@ -1056,19 +1069,23 @@ def _headroom_cell(item: score.ModelScore) -> str:
 
 
 def _fits_cell(item: score.ModelScore) -> str:
-    """Return the fit flag, with the failing limb spelled out when a model does not fit."""
-    if item.fits is None:
-        return f'{MISSING} <span class="n">not measured</span>'
-    if item.fits:
+    """Return the fit verdict with its reason visible, never a hover-only explanation.
+
+    The verdict comes from ``fit_verdict`` (R48), not from the swap figure: a legacy model
+    whose run recorded only peak swap *used* is **indeterminate**, because that figure
+    conflates kernel housekeeping with memory pressure on this zram host. "Indeterminate"
+    and "not measured" render with different labels and different reasons, so the two em
+    dashes are not read as the same thing.
+    """
+    if item.fit_verdict == score.FIT_VERDICT_FITS:
         return f'<span class="fit yes">{FITS_YES}</span>'
-    reasons = []
-    if item.peak_swap_used_gib is not None and item.peak_swap_used_gib > 0:
-        reasons.append(f"swap spilled {item.peak_swap_used_gib:.2f} GiB")
-    if item.peak_rss_gib is not None and item.peak_rss_gib >= score.RAM_BUDGET_GIB:
-        reasons.append(f"peak RSS {item.peak_rss_gib:.2f} GiB \u2265 "
-                       f"{score.RAM_BUDGET_GIB:.1f} GiB")
-    detail = f' \u2014 <span class="n">{_esc("; ".join(reasons))}</span>' if reasons else ""
-    return f'<span class="fit no">{FITS_NO}</span>{detail}'
+    if item.fit_verdict == score.FIT_VERDICT_DOES_NOT_FIT:
+        return (f'<span class="fit no">{FITS_NO}</span> '
+                f'<span class="n">{_esc(item.fit_reason)}</span>')
+    if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE:
+        return (f'{MISSING} <span class="fit indet">indeterminate</span> '
+                f'<span class="n">\u2014 {_esc(item.fit_reason)}</span>')
+    return (f'{MISSING} <span class="n">not measured \u2014 {_esc(item.fit_reason)}</span>')
 
 
 def _swap_cell(item: score.ModelScore) -> str:
