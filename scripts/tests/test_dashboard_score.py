@@ -138,6 +138,14 @@ class IndexTests(unittest.TestCase):
         ms = score.score_models(_model("a", _FULL_COVERAGE))[0]
         self.assertEqual(tuple(ms.categories), score.INDEX_CATEGORIES)
 
+    def test_single_and_five_run_categories_do_not_divide_by_zero(self):
+        # boundary sizes: n=1 and n=5 (n=0 is covered separately)
+        ms = score.score_models(_model("a", {"arc_challenge": (1, 1), "gsm8k": (3, 5)}))[0]
+        self.assertEqual(ms.categories["arc_challenge"].score, 100.0)
+        self.assertEqual(ms.categories["gsm8k"].score, 60.0)
+        self.assertAlmostEqual(ms.quality_index, 80.0, places=2)
+        self.assertIn(score.LOW_POWER_NOTE, ms.categories["gsm8k"].notes)
+
 
 class TieGroupTests(unittest.TestCase):
     def test_identical_evalplus_scores_are_tied(self):
@@ -180,6 +188,39 @@ class TieGroupTests(unittest.TestCase):
                    + [_record("b", "speed", "decode_tokens_per_second", 9.0, notes="llama-bench")])
         self.assertEqual(score.tie_groups(score.score_models(records)), [["a"], ["b"]])
 
+    def test_tied_with_is_symmetric_and_excludes_self(self):
+        records = (_model("a", {"evalplus": (21, 30)})
+                   + _model("b", {"evalplus": (21, 30)})
+                   + _model("c", {"evalplus": (29, 30)}))
+        scores = {s.model_key: s for s in score.score_models(records)}
+        for key, ms in scores.items():
+            self.assertNotIn(key, ms.tied_with)
+            for other in ms.tied_with:
+                self.assertIn(key, scores[other].tied_with)
+        self.assertIn("b", scores["a"].tied_with)
+        self.assertNotIn("c", scores["a"].tied_with)
+
+    def test_transitive_cluster_does_not_collapse_into_one_rank(self):
+        # a ties b, b ties c, but a does not tie c (spec 12.7 is a pairwise rule)
+        records = (_model("a", {"evalplus": (23, 30)})
+                   + _model("b", {"evalplus": (29, 30)})
+                   + _model("c", {"evalplus": (30, 30)}))
+        scores = score.score_models(records)
+        by_key = {s.model_key: s for s in scores}
+        self.assertIn("b", by_key["a"].tied_with)
+        self.assertNotIn("c", by_key["a"].tied_with)
+        self.assertIn("b", by_key["c"].tied_with)
+        self.assertEqual(score.tie_groups(scores), [["a", "b", "c"]])
+        ranks = score.competition_rank(scores)
+        self.assertNotEqual(ranks["a"], ranks["c"])
+        self.assertEqual(ranks["b"], ranks["c"])
+
+    def test_unranked_models_are_absent_from_competition_rank(self):
+        records = (_model("a", {"evalplus": (21, 30)})
+                   + [_record("b", "speed", "decode_tokens_per_second", 9.0, notes="llama-bench")])
+        ranks = score.competition_rank(score.score_models(records))
+        self.assertEqual(set(ranks), {"a"})
+
 
 class FitAndUsabilityTests(unittest.TestCase):
     def test_fits_is_none_when_peak_rss_unknown(self):
@@ -189,20 +230,36 @@ class FitAndUsabilityTests(unittest.TestCase):
         self.assertIsNone(ms.headroom_gib)
 
     def test_fits_false_when_peak_rss_exceeds_budget(self):
+        # 7.6 GiB over the 7.4 budget with zero swap is not a fit
         records = (_model("over", {"evalplus": (21, 30)})
                    + [_record("over", "resource", "peak_rss_gib", 7.6),
+                      _record("over", "resource", "peak_swap_used_gib", 0.0),
                       _record("over", "resource", "elapsed_seconds", 335.0)])
         over = score.score_models(records)[0]
         self.assertEqual(over.peak_rss_gib, 7.6)
         self.assertFalse(over.fits)
         self.assertAlmostEqual(over.headroom_gib, -0.2, places=4)
 
-    def test_fits_true_below_budget(self):
+    def test_fits_true_when_rss_is_under_budget_and_swap_is_zero(self):
+        records = (_model("small", {"evalplus": (21, 30)})
+                   + [_record("small", "resource", "peak_rss_gib", 5.1394),
+                      _record("small", "resource", "peak_swap_used_gib", 0.0)])
+        small = score.score_models(records)[0]
+        self.assertTrue(small.fits)
+        self.assertAlmostEqual(small.headroom_gib, 2.2606, places=4)
+
+    def test_fits_false_when_rss_is_small_but_swap_is_nonzero(self):
+        # Phi-4-mini measured 5.1394 GiB RSS but 2.454 GiB swap -> spec 5.7 says it fits not
         records = (_model("phi", {"evalplus": (21, 30)})
-                   + [_record("phi", "resource", "peak_rss_gib", 5.1394)])
-        phi = score.score_models(records)[0]
-        self.assertTrue(phi.fits)
-        self.assertAlmostEqual(phi.headroom_gib, 2.2606, places=4)
+                   + [_record("phi", "resource", "peak_rss_gib", 5.1394),
+                      _record("phi", "resource", "peak_swap_used_gib", 2.454002)])
+        self.assertFalse(score.score_models(records)[0].fits)
+
+    def test_fits_is_none_when_swap_is_unknown(self):
+        # RSS known but swap never measured -> unknown, never a false True
+        records = (_model("a", {"evalplus": (21, 30)})
+                   + [_record("a", "resource", "peak_rss_gib", 3.0)])
+        self.assertIsNone(score.score_models(records)[0].fits)
 
     def test_elapsed_seconds_is_never_read_as_ram(self):
         records = (_model("a", {"evalplus": (21, 30)})
@@ -280,6 +337,17 @@ class FitAndUsabilityTests(unittest.TestCase):
                          model_path="/nope/m.gguf")
         self.assertIsNone(score.score_models(records)[0].size_gib)
 
+    def test_size_gib_is_none_when_not_installed_even_if_the_file_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_file = Path(tmp) / "m.gguf"
+            with model_file.open("wb") as stream:
+                stream.truncate(3 * 2 ** 30)
+            records = _model("a", {"evalplus": (21, 30)}, installed=False,
+                             model_path=str(model_file))
+            ms = score.score_models(records)[0]
+        self.assertFalse(ms.installed)
+        self.assertIsNone(ms.size_gib)
+
 
 class UniverseTests(unittest.TestCase):
     def test_installed_but_unmeasured_model_appears_with_null_scores(self):
@@ -314,6 +382,45 @@ class UniverseTests(unittest.TestCase):
         forward = score.score_models(records)
         reversed_records = list(reversed(records))
         self.assertEqual(forward, score.score_models(reversed_records))
+
+
+_ROOT = Path(__file__).parents[2]
+_STANDARD100_SUMMARY = (_ROOT / "results" / "standard-100-v1" / "all-models-20261005"
+                        / "summary.json")
+
+
+@unittest.skipUnless(_STANDARD100_SUMMARY.exists(), "real Standard-100 artifact not present")
+class RealArtifactRankTests(unittest.TestCase):
+    NANBEIGE = "nanbeige4.2-3b-q4_k_m"
+    LFM = "lfm2.5-1.2b-thinking-q4_k_m"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scores = score.score_models(evidence.build_evidence_store(_ROOT, {}))
+        cls.by_key = {item.model_key: item for item in cls.scores}
+        cls.ranks = score.competition_rank(cls.scores)
+        cls.groups = score.tie_groups(cls.scores)
+
+    def test_nanbeige_and_lfm2_5_share_a_cluster_but_are_not_mutually_tied(self):
+        nanbeige = self.by_key[self.NANBEIGE]
+        lfm = self.by_key[self.LFM]
+        self.assertAlmostEqual(nanbeige.quality_index, 77.15, places=2)
+        self.assertAlmostEqual(nanbeige.quality_index_se, 8.87, places=2)
+        self.assertAlmostEqual(lfm.quality_index, 0.0, places=2)
+        self.assertAlmostEqual(lfm.quality_index_se, 2.03, places=2)
+        self.assertNotIn(self.LFM, nanbeige.tied_with)
+        self.assertNotIn(self.NANBEIGE, lfm.tied_with)
+        cluster = next(group for group in self.groups if self.NANBEIGE in group)
+        self.assertIn(self.LFM, cluster)
+
+    def test_nanbeige_and_lfm2_5_have_different_competition_ranks(self):
+        self.assertNotEqual(self.ranks[self.NANBEIGE], self.ranks[self.LFM])
+
+    def test_fits_is_never_true_for_the_measured_models(self):
+        fits = [item.fits for item in self.scores]
+        self.assertEqual(fits.count(True), 0)
+        self.assertEqual(fits.count(False), 14)
+        self.assertEqual(fits.count(None), 4)
 
 
 if __name__ == "__main__":

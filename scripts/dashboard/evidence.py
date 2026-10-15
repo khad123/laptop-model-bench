@@ -325,15 +325,20 @@ def _telemetry_records(run: dict[str, Any], identity: dict[str, Any],
                        fallback_note: str) -> list[EvidenceRecord]:
     """Return resource records for one model.
 
-    Emits one record per present key, so there may be two ``axis="resource"`` records
-    (``peak_rss_gib`` and ``elapsed_seconds``). Consumers must look records up by
-    ``metric`` and never treat "the resource record" as singular.
+    Emits one record per present key, so there may be two or three ``axis="resource"``
+    records (``peak_rss_gib``, ``elapsed_seconds`` and ``peak_swap_used_gib``, the last read
+    from ``resource_metrics``). Consumers must look records up by ``metric`` and never treat
+    "the resource record" as singular.
     """
+    metrics = run.get("resource_metrics")
+    metrics = metrics if isinstance(metrics, dict) else {}
     records = []
-    for metric, unit in (("peak_rss_gib", "GiB"), ("elapsed_seconds", "seconds")):
-        if metric in run:
+    for metric, source, unit in (("peak_rss_gib", run, "GiB"),
+                                 ("elapsed_seconds", run, "seconds"),
+                                 ("peak_swap_used_gib", metrics, "gib")):
+        if metric in source:
             records.append(EvidenceRecord(
-                **identity, axis="resource", metric=metric, value=_number(run.get(metric)),
+                **identity, axis="resource", metric=metric, value=_number(source.get(metric)),
                 unit=unit, correct=None, n=None, num_choices=None, notes=fallback_note))
     return records
 

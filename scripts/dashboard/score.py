@@ -15,22 +15,26 @@ Conventions, each traced to the design spec:
   headline index (spec 12.2), and a ``quality_index_overall`` record is not a category.
 * Four-choice categories (``num_choices >= 2``) use the chance correction of spec 5.1.
   Generative categories carry no ``num_choices`` and keep the raw percent of spec 5.2.
-* Resource records are selected by ``metric`` name, never positionally: a model carries two
-  of them and ``elapsed_seconds`` must never be read as a RAM figure (R18).
+* Resource records are selected by ``metric`` name, never positionally: a model carries
+  three of them and ``elapsed_seconds`` must never be read as a RAM figure (R18).
 * A speed record's ``notes`` field is its source label (R20).
+* ``fits`` needs both limbs of spec 5.7: peak RSS under the budget **and** zero swap during
+  the run. It is ``None`` when either measurement is unknown.
 * ``unusable`` needs either limb of spec 12.6: loop-stop rate >= 50% in the app-generation
   panel, or format compliance < 50% on Standard-100 (R27). The flag annotates; the row stays.
+* ``tie_groups`` returns connected components (display clusters); ``tied_with`` is the
+  pairwise tie relation used by ``competition_rank``. See ``tie_groups``'s docstring.
 * The index interval used by the tie rule is ``quality_index +- quality_index_se``. The
   propagated input is already a 95% half-width (each category half-width is 1.96 x SE), so
   the result is the index's 95% half-width and the interval is ``index +- se``, not
   ``index +- 1.96 x se``.
-* ``size_gib`` is read from the resolved model file when it exists on disk, and is ``None``
-  when it does not. No missing measurement is ever coerced to zero.
+* ``size_gib`` is the resolved model file's size when the model is installed, else ``None``.
+  No missing measurement is ever coerced to zero.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import stats
@@ -50,6 +54,7 @@ _RELIABILITY = "reliability"
 _RESOURCE = "resource"
 _DECODE = "decode_tokens_per_second"
 _PEAK_RSS = "peak_rss_gib"
+_PEAK_SWAP = "peak_swap_used_gib"
 _LOOP_RATE = "loop_stop_rate"
 _LOOP_COUNTS = "loop_stop_counts"
 _FORMAT_COMPLIANCE = "format_compliance"
@@ -80,6 +85,7 @@ class ModelScore:
     quality_index_se: float | None
     categories: dict[str, CategoryScore]
     is_partial: bool
+    tied_with: tuple[str, ...]
     decode_tokens_per_second: float | None
     speed_source: str | None
     peak_rss_gib: float | None
@@ -98,16 +104,29 @@ def score_models(records: list[EvidenceRecord]) -> list[ModelScore]:
     grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records:
         grouped.setdefault(record.model_key, []).append(record)
-    return [_score_model(key, grouped[key]) for key in sorted(grouped)]
+    scored = [_score_model(key, grouped[key]) for key in sorted(grouped)]
+    return [replace(score, tied_with=_tied_with(score, scored)) for score in scored]
+
+
+def _tied_with(score: ModelScore, scores: list[ModelScore]) -> tuple[str, ...]:
+    """Return the other models mutually tied with ``score``, ordered by ``model_key``."""
+    return tuple(other.model_key for other in scores
+                 if other.model_key != score.model_key and _tied(score, other))
 
 
 def tie_groups(scores: list[ModelScore]) -> list[list[str]]:
-    """Return the tie groups under spec 12.7, ordered and each sorted by ``model_key``.
+    """Return the tie **clusters** under spec 12.7, ordered and each sorted by ``model_key``.
+
+    These are connected components of the pairwise tie relation, used to group rows for
+    display. Membership is **not** a claim that every member is tied to every other: spec
+    12.7 defines the relation pairwise, and transitivity can bridge two models whose own
+    intervals do not overlap. Use ``tied_with`` for the honest per-model ties and
+    ``competition_rank`` for ranking.
 
     Two models are joined when their index intervals overlap **or** any shared category's
     intervals overlap - the stricter rule, used deliberately because index-level precision
     is weak and over-claiming is the failure mode to avoid. Models with no interval at all
-    cannot tie and each remains its own group.
+    cannot tie and each remains its own component.
     """
     keys = sorted(score.model_key for score in scores)
     by_key = {score.model_key: score for score in scores}
@@ -135,6 +154,25 @@ def tie_groups(scores: list[ModelScore]) -> list[list[str]]:
     return [groups[root] for root in sorted(groups)]
 
 
+def competition_rank(scores: list[ModelScore]) -> dict[str, int]:
+    """Return a competition rank per ranked model, keyed by ``model_key``.
+
+    A model's rank is one plus the number of models that are **not** mutually tied with it
+    (``tied_with``) and score strictly higher, so mutually-tied models share a rank while a
+    cluster bridged only transitively does not collapse into one rank. Models without a
+    ``quality_index`` cannot be ranked and are absent from the result.
+    """
+    ranked = sorted((score for score in scores if score.quality_index is not None),
+                    key=lambda score: score.model_key)
+    return {
+        score.model_key: 1 + sum(
+            1 for other in ranked
+            if other.model_key not in score.tied_with
+            and other.quality_index > score.quality_index)
+        for score in ranked
+    }
+
+
 def _score_model(model_key: str, records: list[EvidenceRecord]) -> ModelScore:
     ordered = sorted(records, key=lambda item: (item.axis, item.metric,
                                                 item.source_path, item.source_mtime))
@@ -151,30 +189,34 @@ def _score_model(model_key: str, records: list[EvidenceRecord]) -> ModelScore:
 
     decode = _metric_record(ordered, _SPEED, _DECODE)
     peak = _metric_record(ordered, _RESOURCE, _PEAK_RSS)
+    swap = _metric_record(ordered, _RESOURCE, _PEAK_SWAP)
     loop_rate = _metric_record(ordered, _RELIABILITY, _LOOP_RATE)
     loop_counts = _metric_record(ordered, _RELIABILITY, _LOOP_COUNTS)
     compliance = _metric_record(ordered, _RELIABILITY, _FORMAT_COMPLIANCE)
 
     peak_rss_gib = peak.value if peak else None
+    peak_swap_used_gib = swap.value if swap else None
     loop_stop_rate = loop_rate.value if loop_rate else None
     format_compliance = compliance.value if compliance else None
     reasons = _unusable_reasons(loop_stop_rate, format_compliance)
     model_path = next((item.model_path for item in ordered if item.model_path), None)
+    installed = any(item.installed for item in ordered)
 
     return ModelScore(
         model_key=model_key,
         model_label=_model_label(ordered),
         model_path=model_path,
-        installed=any(item.installed for item in ordered),
+        installed=installed,
         quality_index=quality_index,
         quality_index_se=quality_index_se,
         categories=categories,
         is_partial=is_partial,
+        tied_with=(),
         decode_tokens_per_second=decode.value if decode else None,
         speed_source=(decode.notes or None) if decode else None,
         peak_rss_gib=peak_rss_gib,
-        size_gib=_size_gib(model_path),
-        fits=None if peak_rss_gib is None else peak_rss_gib < RAM_BUDGET_GIB,
+        size_gib=_size_gib(model_path) if installed else None,
+        fits=_fits(peak_rss_gib, peak_swap_used_gib),
         headroom_gib=None if peak_rss_gib is None
         else round(RAM_BUDGET_GIB - peak_rss_gib, 4),
         loop_stop_rate=loop_stop_rate,
@@ -244,6 +286,17 @@ def _unusable_reasons(loop_stop_rate: float | None, format_compliance: float | N
     if format_compliance is not None and format_compliance < UNUSABLE_FORMAT_COMPLIANCE:
         reasons.append(_UNUSABLE_FORMAT_REASON)
     return reasons
+
+
+def _fits(peak_rss_gib: float | None, peak_swap_used_gib: float | None) -> bool | None:
+    """Return spec 5.7's fit flag, or None when either measured input is unknown.
+
+    Fits requires **both** limbs: peak RSS under the budget **and** no swap during the run.
+    KV cache is not added - it is already inside the measured peak.
+    """
+    if peak_rss_gib is None or peak_swap_used_gib is None:
+        return None
+    return peak_rss_gib < RAM_BUDGET_GIB and peak_swap_used_gib == 0
 
 
 def _size_gib(model_path: str | None) -> float | None:

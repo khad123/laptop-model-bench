@@ -178,6 +178,27 @@ class TelemetryRecordTests(unittest.TestCase):
         self.assertEqual(elapsed.unit, "seconds")
         self.assertEqual(elapsed.value, 100.0)
 
+    def test_peak_swap_used_gib_is_a_resource_record_read_from_resource_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_summary(tmp, "m.gguf", _complete_tasks(),
+                                  resource_metrics={"peak_swap_used_gib": 2.454002})
+            records = evidence.load_standard100(path, {})
+        swap = next(r for r in records if r.metric == "peak_swap_used_gib")
+        self.assertEqual(swap.axis, "resource")
+        self.assertEqual(swap.unit, "gib")
+        self.assertEqual(swap.value, 2.454002)
+
+    def test_peak_swap_used_gib_is_absent_when_the_key_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_summary(tmp, "m.gguf", _complete_tasks(),
+                                  resource_metrics={"wall_seconds": 10.0})
+            records = evidence.load_standard100(path, {})
+        self.assertFalse(any(r.metric == "peak_swap_used_gib" for r in records))
+        # key present -> record, key absent -> no record (R10): the fixture measures only
+        # elapsed_seconds, so no rss or swap record appears even though resource_metrics exists
+        metrics = {r.metric for r in records if r.axis == "resource"}
+        self.assertEqual(metrics, {"elapsed_seconds"})
+
     def test_no_speed_records_are_emitted(self):
         # R12: Task 3 is the sole owner of speed records
         tasks = [dict(item, generation_tokens_per_second=5.0, prompt_tokens_per_second=20.0)
