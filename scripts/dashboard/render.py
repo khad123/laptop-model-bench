@@ -5,7 +5,11 @@ quality table, the Pareto scatter, the resource-fit table, the two per-protocol 
 tables and the provenance table. The static page material (``CSS``/``JS``) and the page-wide
 display constants live in :mod:`dashboard.render_common`; the methodology prose lives in
 :mod:`dashboard.render_methodology`. This module stays the composition root and re-exports
-those names, so the public surface is unchanged.
+the names it itself uses (``methodology_block``, ``MISSING``, ``TIED_MARKER``, ``FITS_YES``,
+``FITS_NO``, ``HEADROOM_WARNING_GIB``, ``APP_PROTOCOL``, ``STANDARD_PROTOCOL``,
+``APP_RUNS_PER_MODEL``, ``CSS``, ``JS``). ``UPPER_BOUND_MARKER`` and
+``FORMAT_COMPLIANCE_CEILING`` are not re-exported here; they are used only by the methodology
+and live in :mod:`dashboard.render_common`.
 
 Conventions this module exists to keep honest:
 
@@ -37,7 +41,7 @@ import re
 from pathlib import Path
 
 from . import audit, score, stats
-from .evidence import EvidenceRecord, SPEED_SOURCE_IN_RUN
+from .evidence import EvidenceRecord, SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH
 from .render_common import (APP_PROTOCOL, APP_RUNS_PER_MODEL, CSS, FITS_NO, FITS_YES,
                             HEADROOM_WARNING_GIB, JS, MISSING, STANDARD_PROTOCOL,
                             TIED_MARKER)
@@ -48,6 +52,7 @@ SVG_MARGIN_RIGHT = 26
 SVG_MARGIN_TOP = 26
 SVG_MARGIN_BOTTOM = 52
 POINT_RADIUS = 5.0
+UNKNOWN_SOURCE = "source unknown"
 KNOWLEDGE_CATEGORIES: tuple[str, ...] = ("arc_challenge", "hellaswag")
 CATEGORY_COLUMNS: tuple[tuple[str, str], ...] = (
     ("evalplus", "Coding"),
@@ -260,23 +265,58 @@ def pareto_svg(scores: list[score.ModelScore], width: int = 900,
                  f'transform="rotate(-90 14 {top + plot_h / 2:.2f})" text-anchor="middle">'
                  f"Quality index (higher is better)</text>")
     for item in points:
-        source = item.speed_source or "unlabelled"
+        source = item.speed_source or UNKNOWN_SOURCE
         state = "frontier" if item.model_key in frontier else "dominated"
         summary = "Pareto-optimal" if item.model_key in frontier else "dominated"
         title = _esc(f"{item.model_key} — quality index {item.quality_index:.2f}, "
                      f"{item.decode_tokens_per_second:.2f} tokens/s "
                      f"(source {source}); {summary}")
         x, y = sx(item.decode_tokens_per_second), sy(item.quality_index)
-        if _pareto_shape(source) == "diamond":
-            parts.append(f'<polygon class="pt {state}" data-model="{_esc(item.model_key)}" '
-                         f'data-source="{_esc(source)}" points="{_diamond(x, y)}">'
+        shape = _pareto_shape(source)
+        attributes = (f'class="pt {state}" data-model="{_esc(item.model_key)}" '
+                      f'data-source="{_esc(source)}"')
+        if shape == "diamond":
+            parts.append(f"<polygon {attributes} points=\"{_diamond(x, y)}\">"
                          f"<title>{title}</title></polygon>")
+        elif shape == "square":
+            side = POINT_RADIUS * 1.8
+            parts.append(f'<rect {attributes} x="{x - side / 2:.2f}" y="{y - side / 2:.2f}" '
+                         f'width="{side}" height="{side}"><title>{title}</title></rect>')
         else:
-            parts.append(f'<circle class="pt {state}" data-model="{_esc(item.model_key)}" '
-                         f'data-source="{_esc(source)}" cx="{x:.2f}" cy="{y:.2f}" '
+            parts.append(f'<circle {attributes} cx="{x:.2f}" cy="{y:.2f}" '
                          f'r="{POINT_RADIUS}"><title>{title}</title></circle>')
+    parts.extend(_pareto_legend(left, top, plot_w))
     parts.append("</svg>")
     return "\n".join(parts)
+
+
+def _pareto_legend(left: int, top: int, plot_w: int) -> list[str]:
+    """Return the visible source key (spec 12.4/R20): a swatch per speed source.
+
+    Without this the shape difference is invisible and the caption's claim that every point
+    is labelled by source would be unverifiable on the page.
+    """
+    x = max(left + 8, left + plot_w - 190)
+    y = top + 14
+    entries = (
+        ("circle", f"{SPEED_SOURCE_LLAMA_BENCH} (circle)"),
+        ("diamond", f"{SPEED_SOURCE_IN_RUN} (diamond)"),
+        ("square", "source unknown (square)"),
+    )
+    parts = []
+    for index, (shape, label) in enumerate(entries):
+        cy = y + index * 18
+        if shape == "diamond":
+            parts.append(f'<polygon class="legend" points="{_diamond(x, cy)}"/>')
+        elif shape == "square":
+            side = POINT_RADIUS * 1.8
+            parts.append(f'<rect class="legend" x="{x - side / 2:.2f}" '
+                         f'y="{cy - side / 2:.2f}" width="{side}" height="{side}"/>')
+        else:
+            parts.append(f'<circle class="legend" cx="{x}" cy="{cy}" r="{POINT_RADIUS}"/>')
+        parts.append(f'<text class="legend-label" x="{x + 12}" y="{cy + 4}">'
+                     f"{_esc(label)}</text>")
+    return parts
 
 
 def resource_table(scores: list[score.ModelScore]) -> str:
@@ -328,7 +368,14 @@ def reliability_table(scores: list[score.ModelScore],
     compliance_header = "".join(
         f"<th scope=\"col\">{_esc(title)}</th>"
         for title in ("Model", "Format compliance (of 100 tasks)", "Failure categories"))
-    return "\n".join((
+    parts = []
+    if records is None:
+        parts.append('<p class="note"><strong>The evidence records were not supplied to the '
+                     "renderer</strong>, so the App HTML complete and Failure categories "
+                     "columns show an em dash for every model. That em dash means \"not "
+                     "supplied here\", not \"not measured\": it is distinguished from a "
+                     "missing run so the two cannot be read as the same thing.</p>")
+    parts.extend((
         f'<h3 class="proto">{_esc(APP_PROTOCOL)} panel — {APP_RUNS_PER_MODEL} runs per '
         f"model</h3>",
         '<p class="note">Loop-stops are shown as counts. With five runs a rate moves in '
@@ -344,6 +391,7 @@ def reliability_table(scores: list[score.ModelScore],
         '<div class="scroll"><table id="reliability-standard-table"><thead><tr>'
         f"{compliance_header}</tr></thead><tbody>{standard_rows}</tbody></table></div>",
     ))
+    return "\n".join(parts)
 
 
 def provenance_table(records: list[EvidenceRecord] | None) -> str:
@@ -370,20 +418,45 @@ def provenance_table(records: list[EvidenceRecord] | None) -> str:
             f"<code>peak_rss_gib</code>, <code>peak_swap_used_gib</code> and "
             f"<code>elapsed_seconds</code>, and the elapsed figure is never read as RAM "
             f"(R18).</p>"
-            f'<details class="prov"><summary>Show {len(ordered)} evidence records</summary>'
+            + _source_artifact_list(ordered)
+            + f'<details class="prov" open><summary>Show all {len(ordered)} evidence records '
+            f"(expandable; the page carries them unconditionally so a printed or archived "
+            f"capture keeps them)</summary>"
             f'<div class="scroll"><table id="provenance-table"><thead><tr>{header}</tr>'
             f"</thead><tbody>{rows}</tbody></table></div></details>")
+
+
+def _source_artifact_list(records: list[EvidenceRecord]) -> str:
+    """Return the distinct (source path, source date) pairs as a compact visible list.
+
+    The table below is wide and wraps badly in a printed or archived capture; this list is
+    narrow enough to survive one, so the path-and-date proof for criterion 4 is readable
+    even before the table.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for record in records:
+        key = (record.source_path, record.source_mtime)
+        counts[key] = counts.get(key, 0) + 1
+    items = "".join(
+        f'<li><code>{_esc(path)}</code> — <time datetime="{_esc(date)}">{_esc(date)}</time> '
+        f'<span class="n">{n} record{"s" if n != 1 else ""}</span></li>'
+        for (path, date), n in sorted(counts.items()))
+    pairs = "pair" if len(counts) == 1 else "pairs"
+    return (f'<p class="note">Source path and date for each artifact this page is built from '
+            f"({len(counts)} distinct path-and-date {pairs}, "
+            f"{len(records)} records):</p>"
+            f'<ul class="sources">{items}</ul>')
 
 
 def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
                   findings: list[audit.AuditFinding], output_dir: Path,
                   generated_at: str,
-                  records: list[EvidenceRecord] | None = None) -> tuple[Path, Path, Path,
-                                                                        Path]:
+                  records: list[EvidenceRecord]) -> tuple[Path, Path, Path, Path]:
     """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``.
 
-    Pass ``records`` so ``index.html`` can carry the provenance table that acceptance
-    criterion 4 requires; without it the page states provenance was not supplied.
+    ``records`` is required: the build path must not be able to emit an ``index.html``
+    without the provenance table that acceptance criterion 4 depends on. Only
+    :func:`render_html` keeps it optional, so unit tests can render cheaply.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -830,13 +903,20 @@ def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _axis_domain(values: list[float]) -> tuple[float, float]:
-    """Return a padded axis domain; a flat or single-valued axis is widened, never zero."""
+def _axis_domain(values: list[float], floor: float = 0.0) -> tuple[float, float]:
+    """Return a padded axis domain; a flat or single-valued axis is widened, never zero.
+
+    ``floor`` clamps the lower bound: a decode rate and a quality index are both
+    non-negative by construction, so a negative tick would invite a misreading this page
+    exists to prevent.
+    """
     low, high = min(values), max(values)
     if high <= low:
-        return low - 1.0, high + 1.0
-    pad = (high - low) * 0.08
-    return low - pad, high + pad
+        low, high = low - 1.0, high + 1.0
+    else:
+        pad = (high - low) * 0.08
+        low, high = low - pad, high + pad
+    return max(floor, low), high
 
 
 def _dominated(item: score.ModelScore, points: list[score.ModelScore]) -> bool:
@@ -853,8 +933,17 @@ def _dominated(item: score.ModelScore, points: list[score.ModelScore]) -> bool:
 
 
 def _pareto_shape(source: str) -> str:
-    """A diamond marks Standard-100 in-run data; a circle marks everything else."""
-    return "diamond" if source == SPEED_SOURCE_IN_RUN else "circle"
+    """Map a speed source to its shape: circle, diamond, or a square when unknown.
+
+    An unlabelled source must not be drawn as a circle, because that is
+    indistinguishable from a ``llama-bench`` point and would mislabel the one point whose
+    provenance is least certain.
+    """
+    if source == SPEED_SOURCE_IN_RUN:
+        return "diamond"
+    if source == SPEED_SOURCE_LLAMA_BENCH:
+        return "circle"
+    return "square"
 
 
 def _diamond(x: float, y: float, radius: float = POINT_RADIUS) -> str:

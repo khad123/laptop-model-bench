@@ -141,9 +141,40 @@ def _section(markup, section_id):
     return match.group(1) if match else None
 
 
+def _svg_point(svg, model_key):
+    match = re.search(r'<(?:circle|polygon|rect)[^>]*data-model="%s"[^>]*>' % re.escape(model_key),
+                      svg)
+    return match.group(0) if match else None
+
+
+def _svg_state(svg, model_key):
+    element = _svg_point(svg, model_key) or ""
+    match = re.search(r'class="([^"]+)"', element)
+    return match.group(1) if match else ""
+
+
+def _expected_frontier(scores):
+    """Recompute the Pareto-optimal set from the data, independently of the renderer."""
+    plotted = [item for item in scores
+               if item.quality_index is not None and item.decode_tokens_per_second is not None]
+    frontier = set()
+    for item in plotted:
+        dominated = any(
+            other is not item
+            and other.decode_tokens_per_second >= item.decode_tokens_per_second
+            and other.quality_index >= item.quality_index
+            and (other.decode_tokens_per_second > item.decode_tokens_per_second
+                 or other.quality_index > item.quality_index)
+            for other in plotted)
+        if not dominated:
+            frontier.add(item.model_key)
+    return frontier
+
+
 class ShellTests(unittest.TestCase):
     def setUp(self):
-        self.markup, self.scores, self.groups = _render(_model("a", _FULL))
+        self.records = _model("a", _FULL)
+        self.markup, self.scores, self.groups = _render(self.records)
 
     def test_html_is_self_contained(self):
         self.assertNotIn("http://", self.markup)
@@ -159,7 +190,8 @@ class ShellTests(unittest.TestCase):
     def test_output_dir_is_created_if_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "results" / "dashboard"
-            render.write_outputs(self.scores, self.groups, [], target, _GENERATED_AT)
+            render.write_outputs(self.scores, self.groups, [], target, _GENERATED_AT,
+                                 self.records)
             self.assertTrue((target / "index.html").is_file())
 
     def test_generated_at_is_the_only_time_dependent_value(self):
@@ -412,7 +444,7 @@ class OutputTests(unittest.TestCase):
     def test_write_outputs_creates_all_four_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = render.write_outputs(self.scores, self.groups, self.findings,
-                                         Path(tmp), _GENERATED_AT)
+                                         Path(tmp), _GENERATED_AT, self.records)
             self.assertEqual(len(paths), 4)
             self.assertEqual([path.name for path in paths],
                              ["index.html", "scores.csv", "scores.json", "audit.md"])
@@ -423,14 +455,14 @@ class OutputTests(unittest.TestCase):
     def test_audit_markdown_comes_from_the_shared_renderer(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = render.write_outputs(self.scores, self.groups, self.findings,
-                                         Path(tmp), _GENERATED_AT)
+                                         Path(tmp), _GENERATED_AT, self.records)
             audit_text = paths[3].read_text(encoding="utf-8")
         self.assertEqual(audit_text, audit.render_audit_markdown(self.findings))
 
     def test_csv_has_one_row_per_model_including_unmeasured(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = render.write_outputs(self.scores, self.groups, self.findings,
-                                         Path(tmp), _GENERATED_AT)
+                                         Path(tmp), _GENERATED_AT, self.records)
             rows = paths[1].read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(rows), len(self.scores) + 1)
         header = rows[0].split(",")
@@ -443,7 +475,7 @@ class OutputTests(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as tmp:
             paths = render.write_outputs(self.scores, self.groups, self.findings,
-                                         Path(tmp), _GENERATED_AT)
+                                         Path(tmp), _GENERATED_AT, self.records)
             payload = json.loads(paths[2].read_text(encoding="utf-8"))
         models = {model["model_key"]: model for model in payload["models"]}
         self.assertIsNone(models["unmeasured"]["quality_index"])
@@ -455,7 +487,7 @@ class OutputTests(unittest.TestCase):
         scores = score.score_models(records)
         groups = score.tie_groups(scores)
         with tempfile.TemporaryDirectory() as tmp:
-            paths = render.write_outputs(scores, groups, [], Path(tmp), _GENERATED_AT)
+            paths = render.write_outputs(scores, groups, [], Path(tmp), _GENERATED_AT, records)
             rows = paths[1].read_text(encoding="utf-8").splitlines()
         header = rows[0].split(",")
         low = header.index("low_power_categories")
@@ -471,11 +503,18 @@ class OutputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as first:
             with tempfile.TemporaryDirectory() as second:
                 one = render.write_outputs(self.scores, self.groups, self.findings,
-                                           Path(first), _GENERATED_AT)
+                                           Path(first), _GENERATED_AT, self.records)
                 two = render.write_outputs(self.scores, self.groups, self.findings,
-                                           Path(second), _GENERATED_AT)
+                                           Path(second), _GENERATED_AT, self.records)
                 for left, right in zip(one, two):
                     self.assertEqual(left.read_bytes(), right.read_bytes())
+
+    def test_write_outputs_requires_records(self):
+        # the build path must not be able to emit a page without provenance
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TypeError):
+                render.write_outputs(self.scores, self.groups, self.findings, Path(tmp),
+                                     _GENERATED_AT)
 
 
 class ParetoTests(unittest.TestCase):
@@ -522,13 +561,66 @@ class ParetoTests(unittest.TestCase):
     def test_dominated_points_are_hollow_rings(self):
         markup, scores, _ = _render(self._records())
         svg = render.pareto_svg(scores)
-        frontier = re.search(r"<[^>]*data-model=\"fast-strong\"[^>]*>", svg).group(0)
-        dominated = re.search(r"<[^>]*data-model=\"slow-weak\"[^>]*>", svg).group(0)
-        self.assertIn("frontier", frontier)
-        self.assertIn("dominated", dominated)
-        # the page stylesheet draws dominated points hollow and frontier points filled
+        # the class is applied to the right points, per the computed dominance relation
+        fast = _svg_point(svg, "fast-strong")
+        slow = _svg_point(svg, "slow-weak")
+        self.assertIn("frontier", _svg_state(svg, "fast-strong"))
+        self.assertIn("dominated", _svg_state(svg, "slow-weak"))
+        # secondary: the stylesheet draws the two classes distinctly
         self.assertIn(".pareto .pt.dominated{fill:none", markup)
-        self.assertNotIn("fill:none", frontier)
+        self.assertIn(".pareto .pt.frontier{fill:#1a5276", markup)
+        self.assertNotIn("fill:none", fast)
+        self.assertNotIn("frontier", slow)
+
+    def test_dominance_is_on_both_axes_not_speed_alone(self):
+        # a point that is faster but worse must NOT dominate a slower, better point
+        records = (_model("quick-low", {"evalplus": (3, 30)})
+                   + [_record("quick-low", "speed", "decode_tokens_per_second", 20.0,
+                              notes=evidence.SPEED_SOURCE_LLAMA_BENCH)]
+                   + _model("slow-high", {"evalplus": (27, 30)})
+                   + [_record("slow-high", "speed", "decode_tokens_per_second", 5.0,
+                              notes=evidence.SPEED_SOURCE_LLAMA_BENCH)])
+        _, scores, _ = _render(records)
+        svg = render.pareto_svg(scores)
+        self.assertIn("frontier", _svg_state(svg, "quick-low"))
+        self.assertIn("frontier", _svg_state(svg, "slow-high"))
+        self.assertEqual(_expected_frontier(scores), {"quick-low", "slow-high"})
+
+    def test_pareto_emits_a_visible_legend_for_each_source(self):
+        markup, scores, _ = _render(self._records())
+        svg = render.pareto_svg(scores)
+        self.assertRegex(svg, r'<circle class="legend"')
+        self.assertRegex(svg, r'<polygon class="legend"')
+        self.assertRegex(svg, r'<rect class="legend"')
+        self.assertIn("llama-bench (circle)", svg)
+        self.assertIn("standard-100-in-run (diamond)", svg)
+        self.assertIn("source unknown (square)", svg)
+        section = _section(markup, "pareto")
+        self.assertIn("llama-bench (circle)", section)
+        self.assertIn("standard-100-in-run (diamond)", section)
+
+    def test_an_unlabelled_source_is_drawn_as_a_square_not_a_circle(self):
+        records = (_model("mystery", _FULL)
+                   + [_record("mystery", "speed", "decode_tokens_per_second", 5.0)])
+        scores = score.score_models(records)
+        svg = render.pareto_svg(scores)
+        self.assertRegex(svg, r'<rect[^>]*data-model="mystery"[^>]*'
+                              r'data-source="source unknown"')
+        self.assertNotRegex(svg, r'<circle[^>]*data-model="mystery"')
+
+    def test_y_axis_is_never_ticked_below_zero(self):
+        # min quality 0.0, max 80.0 -> a naive 8% pad would tick at -6.4
+        records = (_model("zero", {"evalplus": (0, 30)})
+                   + [_record("zero", "speed", "decode_tokens_per_second", 2.0,
+                              notes=evidence.SPEED_SOURCE_LLAMA_BENCH)]
+                   + _model("high", {"evalplus": (24, 30)})
+                   + [_record("high", "speed", "decode_tokens_per_second", 8.0,
+                              notes=evidence.SPEED_SOURCE_LLAMA_BENCH)])
+        svg = render.pareto_svg(score.score_models(records))
+        ticks = re.findall(r'<text class="tick"[^>]*>([^<]+)</text>', svg)
+        self.assertTrue(ticks)
+        for tick in ticks:
+            self.assertFalse(tick.startswith("-"), tick)
 
     def test_svg_dimensions_respect_the_1366x768_target(self):
         _, scores, _ = _render(self._records())
@@ -660,6 +752,37 @@ class ReliabilityTests(unittest.TestCase):
         row = _table_row(markup, "reliability-standard-table", "looper")
         self.assertIn("test_failure=9", _td_in(row, "failures"))
 
+    def test_caption_states_when_records_were_not_supplied(self):
+        # without records the em dash means "not supplied here", not "not measured"
+        markup = render.render_html(score.score_models(_model("a", _FULL)), [], [],
+                                    _GENERATED_AT)
+        section = _section(markup, "reliability")
+        self.assertIn("records were not supplied", section)
+
+    def test_caption_does_not_claim_missing_records_when_supplied(self):
+        markup, _, _ = _render(self._records())
+        self.assertNotIn("records were not supplied", _section(markup, "reliability"))
+
+
+class LoopDenominatorTests(unittest.TestCase):
+    def _row(self, counts):
+        records = (_model("m", _FULL)
+                   + [_record("m", "reliability", "loop_stop_rate", 0.4),
+                      _record("m", "reliability", "loop_stop_counts", 2.0, notes=counts)])
+        markup, _, _ = _render(records)
+        return _table_row(markup, "reliability-app-table", "m")
+
+    def test_denominator_is_read_from_the_recorded_counts_string(self):
+        # the "N of M" format is evidence.py's contract; if it changes this fails loudly
+        row = self._row("3 of 7")
+        self.assertEqual(_text(_td_in(row, "loop_counts")), "3 of 7")
+        self.assertIn("n=7", _td_in(row, "loop_fraction"))
+
+    def test_counts_string_without_a_denominator_degrades_without_an_n(self):
+        row = self._row("some stops")
+        self.assertNotIn("n=", _td_in(row, "loop_fraction"))
+        self.assertIn("20-point steps", _td_in(row, "loop_fraction"))
+
 
 class ProvenanceTests(unittest.TestCase):
     def test_every_score_resolves_to_a_source_path_and_date(self):
@@ -696,6 +819,36 @@ class ProvenanceTests(unittest.TestCase):
     def test_provenance_is_deterministic(self):
         records = _model("a", _FULL)
         self.assertEqual(render.provenance_table(records), render.provenance_table(records))
+
+    def test_provenance_details_is_open_so_a_static_capture_keeps_it(self):
+        # acceptance criterion 4 reaches a printed/archived page only if it is not collapsed
+        markup, _, _ = _render(_model("a", _FULL))
+        self.assertIn('<details class="prov" open>', markup)
+
+    def test_provenance_lists_the_distinct_source_artifacts_visibly(self):
+        # a compact, printable path-and-date list, outside the wide table
+        records = (_model("a", _FULL)
+                   + [_record("b", "speed", "decode_tokens_per_second", 4.0,
+                              notes=evidence.SPEED_SOURCE_LLAMA_BENCH)])
+        markup, _, _ = _render(records)
+        section = _section(markup, "provenance")
+        sources = re.search(r'<ul class="sources">(.*?)</ul>', section, re.S).group(1)
+        self.assertIn("Source path and date", section)
+        self.assertIn("1 distinct path-and-date pair", section)
+        self.assertEqual(sources.count("<li>"), 1)  # both records share one source artifact
+        self.assertIn(_SOURCE, sources)
+        self.assertIn(_MTIME, sources)
+        self.assertIn(f"{len(records)} records", sources)
+
+    def test_source_artifact_list_counts_each_artifact(self):
+        first = _record("a", "speed", "decode_tokens_per_second", 4.0, notes="llama-bench")
+        second = _record("a", "speed", "prefill_tokens_per_second", 9.0, notes="llama-bench")
+        records = _model("a", _FULL) + [first, second]
+        markup, _, _ = _render(records)
+        sources = re.search(r'<ul class="sources">(.*?)</ul>',
+                            _section(markup, "provenance"), re.S).group(1)
+        self.assertEqual(sources.count("<li>"), 1)  # every record shares one artifact
+        self.assertIn(f"{len(records)} records", sources)
 
 
 _CACHE = {path.name: str(path)
@@ -800,6 +953,61 @@ class RealArtifactRenderTests(unittest.TestCase):
         row = _table_row(self.markup, "reliability-app-table", self.NANBEIGE)
         self.assertEqual(_text(_td_in(row, "loop_counts")), "0 of 5")
         self.assertNotIn("%", _td_in(row, "loop_fraction"))
+
+    def test_pareto_frontier_and_dominated_sets_are_exact(self):
+        # protected against a dominance mutation: recompute the relation independently
+        svg = render.pareto_svg(self.scores)
+        expected = _expected_frontier(self.scores)
+        self.assertEqual(expected, {
+            "k2-horizon-0.9b-q4_k_m", "microsoft_phi-4-mini-instruct-q4_k_m",
+            "minicpm5-1b-q4_k_m", "minicpm5-2b-q4_k_m", "nanbeige4.2-3b-q4_k_m",
+            "neohorse-1-4b.q4_k_m", "qwen_qwen3.5-0.8b-q4_k_m", "toolcall-2b-q4_k_m"})
+        plotted = [item for item in self.scores
+                   if item.quality_index is not None
+                   and item.decode_tokens_per_second is not None]
+        self.assertEqual(len(plotted), 14)
+        seen_frontier = {item.model_key for item in plotted
+                         if "frontier" in _svg_state(svg, item.model_key)}
+        seen_dominated = {item.model_key for item in plotted
+                          if "dominated" in _svg_state(svg, item.model_key)}
+        self.assertEqual(seen_frontier, expected)
+        self.assertEqual(seen_dominated, {item.model_key for item in plotted} - expected)
+        self.assertEqual(len(seen_dominated), 6)
+
+    def test_pareto_note_names_every_unplottable_model(self):
+        # the §12.4 never-dropped guarantee: deleting this note must fail the suite
+        unplottable = ("google_gemma-3-4b-it-q4_k_m", "minicpm5-2b-q8_0",
+                       "ministral-3-3b-reasoning-2512-q4_k_m", "qwen_qwen3.5-4b-q4_k_m")
+        note = render._pareto_note(self.scores)
+        self.assertIn("Not plottable", note)
+        section = _section(self.markup, "pareto")
+        for key in unplottable:
+            self.assertIn(key, note, key)
+            self.assertIn(key, section, key)
+
+    def test_real_store_loop_counts_use_the_n_of_m_format(self):
+        # pins the evidence.py coupling that _loop_denominator parses
+        seen = 0
+        for item in self.scores:
+            if item.loop_stop_counts is None:
+                continue
+            self.assertRegex(item.loop_stop_counts, r"^\d+ of \d+$",
+                             item.model_key)
+            seen += 1
+        self.assertEqual(seen, 13)
+
+    def test_provenance_is_open_on_the_real_page(self):
+        self.assertIn('<details class="prov" open>', self.markup)
+
+    def test_provenance_source_list_is_complete_on_real_data(self):
+        section = _section(self.markup, "provenance")
+        self.assertIn("Source path and date", section)
+        sources = re.search(r'<ul class="sources">(.*?)</ul>', section, re.S).group(1)
+        self.assertEqual(sources.count("<li>"), 16)
+        self.assertIn("213 records", section)
+        self.assertIn("standard-100-v1/all-models-20261005/summary.json", sources)
+        self.assertIn("local-app-benchmark-python-batch-20261006T045250/batch-summary.json",
+                      sources)
 
 
 if __name__ == "__main__":

@@ -81,8 +81,6 @@ section{margin-bottom:.6rem}
 .pareto .legend{fill:none;stroke:#566573;stroke-width:1.5}
 .pareto .legend-label{fill:#566573;font-size:11px}
 .pareto .empty{fill:#566573;font-size:13px}
-.legend{color:#566573;font-size:.85rem}
-.legend .key{white-space:nowrap;margin-right:.7rem}
 .badge.swap{background:#fdedec;color:#922b21;border:1px solid #f1948a}
 .badge.tight{background:#fef5e7;color:#9c640c;border:1px solid #f5cba7}
 .fit{font-weight:600}
@@ -105,6 +103,9 @@ text-align:left}
 #provenance-table td[data-col="source-date"]{white-space:nowrap}
 details.prov{margin-top:.4rem}
 details.prov summary{cursor:pointer;color:#1a5276;font-size:.9rem}
+ul.sources{font-size:.8rem;columns:2;max-width:none}
+ul.sources li{break-inside:avoid}
+ul.sources code{word-break:break-all}
 h3.proto{margin-top:.9rem}
 """
 
