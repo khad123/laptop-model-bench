@@ -7,6 +7,7 @@ from dashboard import audit, evidence, score
 
 
 _SOURCE = "results/standard-100-v1/all-models-20261005/summary.json"
+_BENCH_CSV = "results/external-four-suite/quick-screen-20261004/m/llama-bench/llama-bench.csv"
 _MTIME = "2026-10-15T00:00:00+00:00"
 _FOUR_CHOICE = ("arc_challenge", "hellaswag")
 _IN_RUN = "standard-100-in-run"
@@ -14,11 +15,13 @@ _LLAMA_BENCH = "llama-bench"
 _ELAPSED = "impossible_elapsed_time"
 _INCOMPLETE = "incomplete_run"
 _CONFLICTING = "conflicting_speed_sources"
-_BELOW_CHANCE = "below_chance_performance"
+_INVALID = "invalid_under_settings"
+_CLEARED = "candidate_cleared"
 
 
 def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
-            num_choices=None, notes="", installed=True, label=None):
+            num_choices=None, notes="", installed=True, label=None,
+            source_path=_SOURCE, protocol="standard-100-v1", protocol_version="v1"):
     return evidence.EvidenceRecord(
         model_key=model_key,
         model_label=label or f"{model_key}.gguf",
@@ -26,9 +29,9 @@ def _record(model_key, axis, metric, value=None, *, correct=None, n=None,
         model_path=f"/cache/{model_key}.gguf" if installed else None,
         axis=axis, metric=metric, value=value, unit="",
         correct=correct, n=n, num_choices=num_choices,
-        protocol="standard-100-v1", protocol_version="v1",
+        protocol=protocol, protocol_version=protocol_version,
         comparable_group="standard-100-v1",
-        source_path=_SOURCE, source_mtime=_MTIME,
+        source_path=source_path, source_mtime=_MTIME,
         installed=installed, notes=notes,
     )
 
@@ -75,6 +78,22 @@ class AuditTests(unittest.TestCase):
                               notes=_IN_RUN)])
         self.assertEqual(_kinds(_findings(records), _ELAPSED), [])
 
+    def test_a_cross_source_elapsed_time_names_its_own_artifact(self):
+        # R7: for most real models the decode rate is llama-bench while elapsed is in-run
+        records = (_model("m", {"evalplus": (21, 30)})
+                   + [_record("m", "resource", "elapsed_seconds", 335.541, source_path=_SOURCE),
+                      _record("m", "speed", "decode_tokens_per_second", 4.25, notes=_IN_RUN,
+                              source_path=_BENCH_CSV)])
+        detail = _kinds(_findings(records), _ELAPSED)[0].detail
+        self.assertIn(f"elapsed time from {_SOURCE}", detail)
+
+    def test_a_same_source_elapsed_time_does_not_repeat_the_path(self):
+        records = (_model("m", {"evalplus": (21, 30)})
+                   + [_record("m", "resource", "elapsed_seconds", 335.541),
+                      _record("m", "speed", "decode_tokens_per_second", 4.25, notes=_IN_RUN)])
+        detail = _kinds(_findings(records), _ELAPSED)[0].detail
+        self.assertNotIn("elapsed time from", detail)
+
     def test_flags_model_with_no_scored_tasks_as_incomplete(self):
         # Ministral: app-batch failures, no complete 100-task Standard-100 summary
         records = [_record("ministral", "reliability", "loop_stop_rate", 0.4, n=5),
@@ -120,21 +139,54 @@ class AuditTests(unittest.TestCase):
             records = [_record("m", "speed", "decode_tokens_per_second", 24.38, notes=notes)]
             self.assertEqual(_kinds(_findings(records), _CONFLICTING), [])
 
-    def test_flags_a_category_below_the_chance_baseline(self):
+    def test_flags_below_chance_category_as_invalid_under_the_settings(self):
         # Jamba's ARC-Challenge 3/20 = 15% against a 25% baseline is worse than guessing
         records = _model("jamba", {"arc_challenge": (3, 20)})
-        below = _kinds(_findings(records), _BELOW_CHANCE)
-        self.assertEqual(len(below), 1)
-        self.assertEqual(below[0].severity, "medium")
-        self.assertEqual(below[0].model_key, "jamba")
-        self.assertIn("arc_challenge", below[0].detail)
-        self.assertIn("15.0%", below[0].detail)
-        self.assertIn("25%", below[0].detail)
+        invalid = _kinds(_findings(records), _INVALID)
+        self.assertEqual(len(invalid), 1)
+        self.assertEqual(invalid[0].severity, "medium")
+        self.assertEqual(invalid[0].model_key, "jamba")
+        self.assertIn("arc_challenge", invalid[0].detail)
+        self.assertIn("15.0%", invalid[0].detail)
+        self.assertIn("25%", invalid[0].detail)
+
+    def test_the_below_chance_wording_does_not_classify_the_model_as_broken(self):
+        # spec 6.4: do NOT classify these as broken models
+        detail = _kinds(_findings(_model("jamba", {"arc_challenge": (3, 20)})),
+                        _INVALID)[0].detail
+        self.assertIn("invalid under the settings used", detail)
+        self.assertIn("not evidence of a broken model", detail)
+
+    def test_the_settings_that_the_store_carries_are_recorded(self):
+        detail = _kinds(_findings(_model("jamba", {"arc_challenge": (3, 20)})),
+                        _INVALID)[0].detail
+        self.assertIn("protocol=standard-100-v1", detail)
+        self.assertIn("protocol_version=v1", detail)
+        self.assertIn(f"source={_SOURCE}", detail)
+        self.assertIn("remain unknown", detail)
+
+    def test_a_known_family_carries_its_configuration_hypothesis(self):
+        jamba = _kinds(_findings(_model("jamba-reasoning-3b-q4_k_m", {"arc_challenge": (3, 20)})),
+                       _INVALID)[0]
+        self.assertIn("mamba-ssm-cache-dtype float32", jamba.detail)
+        lfm = _kinds(_findings(_model("lfm2.5-1.2b-thinking-q4_k_m", {"hellaswag": (3, 15)})),
+                     _INVALID)[0]
+        self.assertIn("repetition_penalty 1.05", lfm.detail)
+
+    def test_an_unknown_family_carries_no_invented_hypothesis(self):
+        detail = _kinds(_findings(_model("mystery-3b", {"arc_challenge": (3, 20)})),
+                        _INVALID)[0].detail
+        self.assertNotIn("Known cause", detail)
 
     def test_a_chance_level_category_is_not_flagged(self):
         # exactly at the baseline is not below it
         records = _model("at_chance", {"arc_challenge": (5, 20)})
-        self.assertEqual(_kinds(_findings(records), _BELOW_CHANCE), [])
+        self.assertEqual(_kinds(_findings(records), _INVALID), [])
+
+    def test_a_category_with_zero_tasks_is_silent(self):
+        # n == 0 divides by zero if unguarded; it must simply emit nothing
+        records = _model("empty", {"arc_challenge": (0, 0)})
+        self.assertEqual(_kinds(_findings(records), _INVALID), [])
 
     def test_severity_ordering_is_high_then_medium_then_low(self):
         records = (_model("zeta", {"evalplus": (21, 30)})
@@ -148,7 +200,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([finding.model_key for finding in findings],
                          ["alpha", "zeta", "mid"])
         self.assertEqual([finding.kind for finding in findings],
-                         [_INCOMPLETE, _ELAPSED, _BELOW_CHANCE])
+                         [_INCOMPLETE, _ELAPSED, _INVALID])
 
     def test_no_findings_returns_empty_list_not_an_exception(self):
         self.assertEqual(_findings([]), [])
@@ -160,7 +212,8 @@ class AuditTests(unittest.TestCase):
         alone = [_record("a", "resource", "elapsed_seconds", 1.0),
                  _record("b", "speed", "decode_tokens_per_second", 4.25, notes=_IN_RUN)]
         self.assertEqual(_findings(alone), [])
-        # a zero rate is not a rate; it must not be coerced into a finding
+        # a zero rate is not a rate, and zero elapsed most likely means "unrecorded";
+        # neither may be coerced into a finding
         zeroes = (_model("c", {"evalplus": (21, 30)})
                   + [_record("c", "resource", "elapsed_seconds", 1.0),
                      _record("c", "speed", "decode_tokens_per_second", 0.0, notes=_IN_RUN)])
@@ -190,10 +243,72 @@ class AuditTests(unittest.TestCase):
         self.assertIn("335.541", elapsed[0].detail)
 
 
+class ClearedCandidateTests(unittest.TestCase):
+    NANBEIGE = "nanbeige4.2-3b-q4_k_m"
+
+    def _examined(self):
+        return (_model(self.NANBEIGE, {"evalplus": (21, 30)})
+                + [_record(self.NANBEIGE, "resource", "elapsed_seconds", 4889.528),
+                   _record(self.NANBEIGE, "speed", "decode_tokens_per_second", 3.33,
+                           notes=_IN_RUN),
+                   _record(self.NANBEIGE, "reliability", "format_compliance", 0.69, n=100,
+                           notes="generation_error=3, sandbox_timeout=1, test_failure=7, "
+                                 "unparseable_answer=1")])
+
+    def test_an_examined_candidate_that_did_not_fire_is_cleared(self):
+        cleared = _kinds(_findings(self._examined()), _CLEARED)
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0].severity, "low")
+        self.assertEqual(cleared[0].model_key, self.NANBEIGE)
+        self.assertIn("162.8 tokens/task", cleared[0].detail)
+        self.assertIn("generation_error=3", cleared[0].detail)
+        self.assertIn("not measured over mass load failures", cleared[0].detail)
+
+    def test_a_candidate_that_fired_is_not_also_cleared(self):
+        records = (_model("neohorse", {"evalplus": (21, 30)})
+                   + [_record("neohorse", "resource", "elapsed_seconds", 335.541),
+                      _record("neohorse", "speed", "decode_tokens_per_second", 4.25,
+                              notes=_IN_RUN)])
+        findings = _findings(records)
+        self.assertEqual(len(_kinds(findings, _ELAPSED)), 1)
+        self.assertEqual(_kinds(findings, _CLEARED), [])
+
+    def test_a_candidate_without_throughput_data_is_not_claimed_as_cleared(self):
+        # no elapsed/decode pair: the throughput question was never answerable
+        records = _model(self.NANBEIGE, {"evalplus": (21, 30)})
+        self.assertEqual(_kinds(_findings(records), _CLEARED), [])
+
+    def test_a_candidate_with_no_scored_tasks_is_not_claimed_as_cleared(self):
+        records = [_record(self.NANBEIGE, "resource", "elapsed_seconds", 4889.528),
+                   _record(self.NANBEIGE, "speed", "decode_tokens_per_second", 3.33,
+                           notes=_IN_RUN)]
+        self.assertEqual(_kinds(_findings(records), _CLEARED), [])
+
+    def test_an_unrelated_model_is_never_cleared(self):
+        records = (_model("some-other-3b", {"evalplus": (21, 30)})
+                   + [_record("some-other-3b", "resource", "elapsed_seconds", 4889.528),
+                      _record("some-other-3b", "speed", "decode_tokens_per_second", 3.33,
+                              notes=_IN_RUN)])
+        self.assertEqual(_kinds(_findings(records), _CLEARED), [])
+
+    def test_the_peer_comparison_counts_the_other_measured_models(self):
+        records = self._examined() + (_model("peer", {"evalplus": (21, 30)})
+                                      + [_record("peer", "resource", "elapsed_seconds", 1000.0),
+                                         _record("peer", "speed", "decode_tokens_per_second",
+                                                 16.0, notes=_IN_RUN)])
+        detail = _kinds(_findings(records), _CLEARED)[0].detail
+        self.assertIn("1 of 1 other measured models within 50% of it", detail)
+
+    def test_the_cleared_detail_states_the_question_spec_6_4_asked(self):
+        detail = _kinds(_findings(self._examined()), _CLEARED)[0].detail
+        self.assertIn("spec 6.4 asked", detail)
+        self.assertIn("artifact of load failures", detail)
+
+
 class AuditMarkdownTests(unittest.TestCase):
     def test_markdown_lists_every_finding_with_its_model(self):
         findings = [
-            audit.AuditFinding("medium", "mid", _BELOW_CHANCE, "mid detail"),
+            audit.AuditFinding("medium", "mid", _INVALID, "mid detail"),
             audit.AuditFinding("high", "zeta", _ELAPSED, "zeta detail"),
             audit.AuditFinding("high", "alpha", _INCOMPLETE, "alpha detail"),
         ]
@@ -209,6 +324,32 @@ class AuditMarkdownTests(unittest.TestCase):
         self.assertTrue(markdown.strip())
         self.assertIn("no internally inconsistent measurements", markdown.lower())
         self.assertIn("no findings", markdown.lower())
+
+    def test_cleared_entries_render_in_their_own_section_not_the_findings_table(self):
+        findings = [audit.AuditFinding("high", "zeta", _ELAPSED, "zeta detail"),
+                    audit.AuditFinding("low", "nanbeige4.2-3b-q4_k_m", _CLEARED, "cleared")]
+        markdown = audit.render_audit_markdown(findings)
+        table, _, cleared = markdown.partition(audit.CLEARED_HEADING)
+        self.assertIn("nanbeige4.2-3b-q4_k_m", markdown)
+        self.assertIn("zeta", table)
+        self.assertNotIn("nanbeige4.2-3b-q4_k_m", table)
+        self.assertNotIn("zeta", cleared)
+        self.assertNotIn("low", table)
+
+    def test_cleared_entries_sort_after_every_defect_and_between_themselves(self):
+        findings = [audit.AuditFinding("low", "zfam", _CLEARED, "second"),
+                    audit.AuditFinding("medium", "mid", _INVALID, "medium"),
+                    audit.AuditFinding("low", "afam", _CLEARED, "first")]
+        markdown = audit.render_audit_markdown(findings)
+        self.assertLess(markdown.index("mid"), markdown.index("afam"))
+        self.assertLess(markdown.index("afam"), markdown.index("zfam"))
+        self.assertLess(markdown.index("mid"), markdown.index("zfam"))
+
+    def test_a_clean_audit_with_cleared_candidates_still_says_no_findings(self):
+        findings = [audit.AuditFinding("low", "nanbeige4.2-3b-q4_k_m", _CLEARED, "cleared")]
+        markdown = audit.render_audit_markdown(findings)
+        self.assertIn("No findings", markdown)
+        self.assertIn(audit.CLEARED_HEADING, markdown)
 
     def test_markdown_is_deterministic_regardless_of_input_order(self):
         first = audit.AuditFinding("high", "a", _ELAPSED, "one")
@@ -257,9 +398,23 @@ class RealArtifactAuditTests(unittest.TestCase):
     def test_ministral_is_flagged_incomplete(self):
         self.assertEqual(len(self._for(self.MINISTRAL, _INCOMPLETE)), 1)
 
-    def test_below_chance_categories_are_flagged_for_jamba_and_lfm(self):
-        self.assertEqual(len(self._for(self.JAMBA, _BELOW_CHANCE)), 2)
-        self.assertEqual(len(self._for(self.LFM, _BELOW_CHANCE)), 2)
+    def test_jamba_and_lfm_are_invalid_under_settings_not_broken_models(self):
+        self.assertEqual(len(self._for(self.JAMBA, _INVALID)), 2)
+        self.assertEqual(len(self._for(self.LFM, _INVALID)), 2)
+        self.assertIn("not evidence of a broken model", self._for(self.JAMBA, _INVALID)[0].detail)
+
+    def test_nanbeige_is_examined_and_cleared(self):
+        cleared = self._for(self.NANBEIGE, _CLEARED)
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(cleared[0].severity, "low")
+        self.assertIn("162.8 tokens/task", cleared[0].detail)
+        self.assertIn("generation_error=3", cleared[0].detail)
+
+    def test_every_spec_candidate_is_either_flagged_or_cleared(self):
+        addressed = {finding.model_key for finding in self.findings
+                     if finding.kind in (_ELAPSED, _INCOMPLETE, _INVALID, _CLEARED)}
+        self.assertEqual(addressed, {self.NEOHORSE, self.NANBEIGE, self.MINISTRAL,
+                                     self.JAMBA, self.LFM})
 
     def test_no_conflicting_speed_sources_exist_in_the_real_store(self):
         self.assertEqual([finding for finding in self.findings
