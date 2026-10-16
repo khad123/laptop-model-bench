@@ -1,0 +1,1518 @@
+{
+  "benchmark": "standard-100-v1",
+  "seed": 42,
+  "manifest_version": 1,
+  "prompt_template_version": "standard100-chat-v2",
+  "evaluator_version": "standard100-score-v1",
+  "selection": "evalplus-evenly-spaced source order; other-source tasks selected by ascending sha256(standard-100-v1|42|category:id)",
+  "task_counts": {
+    "evalplus": 30,
+    "gsm8k": 25,
+    "arc_challenge": 20,
+    "hellaswag": 15,
+    "practical": 10
+  },
+  "sources": {
+    "evalplus": {
+      "repo": "evalplus/humanevalplus",
+      "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+      "config": "default",
+      "split": "test",
+      "file": "data/test-00000-of-00001-5973903632b82d40.parquet"
+    },
+    "gsm8k": {
+      "repo": "openai/gsm8k",
+      "revision": "740312add88f781978c0658806c59bc2815b9866",
+      "config": "main",
+      "split": "test",
+      "file": "main/test-00000-of-00001.parquet"
+    },
+    "arc_challenge": {
+      "repo": "allenai/ai2_arc",
+      "revision": "210d026faf9955653af8916fad021475a3f00453",
+      "config": "ARC-Challenge",
+      "split": "test",
+      "file": "ARC-Challenge/test-00000-of-00001.parquet"
+    },
+    "hellaswag": {
+      "repo": "Rowan/hellaswag",
+      "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+      "config": "default",
+      "split": "validation",
+      "file": "data/validation-00000-of-00001.parquet"
+    }
+  },
+  "tasks": [
+    {
+      "id": "evalplus:HumanEval/0",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 0,
+        "source_id": "HumanEval/0"
+      },
+      "source_sha256": "6fef44ad8beb4854b3b43e6b1de8898c52979337084ef448d715a7de64219482",
+      "payload_sha256": "5b66eead0c7377e50a3bf7fa397013ef4621429138b28f2213c00614deff67a1"
+    },
+    {
+      "id": "evalplus:HumanEval/6",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 6,
+        "source_id": "HumanEval/6"
+      },
+      "source_sha256": "4eed0ea6e7306c9346ef8a176a959748a03aa90b7aa947df04017af26e3ab528",
+      "payload_sha256": "3e833ec3b84affbae16e1e5d24ef02ea20440b6627798780cf2028c9b2854ca8"
+    },
+    {
+      "id": "evalplus:HumanEval/11",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 11,
+        "source_id": "HumanEval/11"
+      },
+      "source_sha256": "3142e80e61b670e3cd2bc6bbf0a3f29ed0382ab0e198c6f95cc21cb69f3e3f68",
+      "payload_sha256": "19f584b1d210d849bd1df98800eebcdf6c39b9e2db07d91023d9cf3519617449"
+    },
+    {
+      "id": "evalplus:HumanEval/17",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 17,
+        "source_id": "HumanEval/17"
+      },
+      "source_sha256": "a70c14f03de051cc251ca22110f3390d43c3c6e70369302b3ea01ecd8a060d20",
+      "payload_sha256": "9b248a4947859443f900c4c12cbae125c412e44f220fde0ca71704e2222aea29"
+    },
+    {
+      "id": "evalplus:HumanEval/22",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 22,
+        "source_id": "HumanEval/22"
+      },
+      "source_sha256": "77061b1c745e5bbc605035507db9e1376f1c4ed49a3db5563ecf0e11987542c9",
+      "payload_sha256": "33dac95fefcb41319ae771d2f03a03d1bad6ad8baa83cdbeb2d532197422ea63"
+    },
+    {
+      "id": "evalplus:HumanEval/28",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 28,
+        "source_id": "HumanEval/28"
+      },
+      "source_sha256": "f8b68e4ee21778ba1283440004869a58df68aedb84652dd86595143368c48d96",
+      "payload_sha256": "3e12da8bbb5f169a84c2e05134d8f72ea585ae9fc66729a480f618060b691d06"
+    },
+    {
+      "id": "evalplus:HumanEval/34",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 34,
+        "source_id": "HumanEval/34"
+      },
+      "source_sha256": "ac192f96d2ba48ad27bb3cd8b2d4ca97bacb03e2ee75ea75449a5f7c7226844a",
+      "payload_sha256": "403958dc2d9a3e6f2b74d61d5561fb8492e36f5375d4ee172a642bad8146b107"
+    },
+    {
+      "id": "evalplus:HumanEval/39",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 39,
+        "source_id": "HumanEval/39"
+      },
+      "source_sha256": "b08c3a966f6b552746e9657bbece5ceaf3ffb73dbd3816bda570300921ba27d2",
+      "payload_sha256": "c2a83189d8b55d28f31ffa0bc7afe54622940551581b0889b5a0aa78179f2da9"
+    },
+    {
+      "id": "evalplus:HumanEval/45",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 45,
+        "source_id": "HumanEval/45"
+      },
+      "source_sha256": "ff7c02d2fe63554259877d93193910503a16577742489fb33af15441513427a8",
+      "payload_sha256": "aea76ce3d55b3e3f9ecf71be28d2ca93f9588c5effa254f09269983e8de9cf12"
+    },
+    {
+      "id": "evalplus:HumanEval/51",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 51,
+        "source_id": "HumanEval/51"
+      },
+      "source_sha256": "3eb7fa6439c61fcef7bd67ce2900e72ed63f8306362ea72ac11bea2c0d87f677",
+      "payload_sha256": "34ed882d69cfafd38c66ee75d2055f5676f2799339c4f08aa025ce5ff1135649"
+    },
+    {
+      "id": "evalplus:HumanEval/56",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 56,
+        "source_id": "HumanEval/56"
+      },
+      "source_sha256": "66fa2051203be922e70e60a8e6cd507938800e0e6353796c2111a821aaff317c",
+      "payload_sha256": "fef906c3b78766bbaa9bc9a0eb2cffc6a10d7802eb4863bf0939d73e4e8d8cc5"
+    },
+    {
+      "id": "evalplus:HumanEval/62",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 62,
+        "source_id": "HumanEval/62"
+      },
+      "source_sha256": "139c23b412ec046bd5b9918fd55cd5f6fef1445da934e808c6f9b80d5ff8305e",
+      "payload_sha256": "e1dca2cf72295fe1ea033e4b7d9cd1cd2ed038a978d6d63973d64fdbadf9cb4c"
+    },
+    {
+      "id": "evalplus:HumanEval/67",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 67,
+        "source_id": "HumanEval/67"
+      },
+      "source_sha256": "626c163ed20729149585695b4a4946ec663ee8ec3167ef7a612743f40912d797",
+      "payload_sha256": "e500c61de63352f10711cb57196137cd168c46c87c36e4a14fe04dcafa677402"
+    },
+    {
+      "id": "evalplus:HumanEval/73",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 73,
+        "source_id": "HumanEval/73"
+      },
+      "source_sha256": "3145d5543ca08b49ede689dfe9853006d87e3c811276638c251681a691c200c8",
+      "payload_sha256": "fc6708dce2ed94d012137f1aacab07ede72ea68841ea9f1fadbe8a9726ec3de2"
+    },
+    {
+      "id": "evalplus:HumanEval/79",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 79,
+        "source_id": "HumanEval/79"
+      },
+      "source_sha256": "f5fa05faf25d398068139deb9b9888719b56c048fab7dd0c3e6c0e393a70f5c7",
+      "payload_sha256": "35ecfea5c67507dece6e4057e32ee859fae85d5320039c794c9b3249b316fc0f"
+    },
+    {
+      "id": "evalplus:HumanEval/84",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 84,
+        "source_id": "HumanEval/84"
+      },
+      "source_sha256": "7af80aa47780c7bd42adf83e8912b0cea03a3572f6dfe2c8261004d46dfea330",
+      "payload_sha256": "39358dd8a13f1f075237b2bcd982b3f13245726e72c2ec7174dd5c3bdaf7ebd3"
+    },
+    {
+      "id": "evalplus:HumanEval/90",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 90,
+        "source_id": "HumanEval/90"
+      },
+      "source_sha256": "a15f35a533a95890f2695d052705f8f23b81e747331345b2c3fa17076a8cafd0",
+      "payload_sha256": "b83f08ed17e5afa0404970b805f780dd539d46a6157514656f4c5aa77fd50745"
+    },
+    {
+      "id": "evalplus:HumanEval/96",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 96,
+        "source_id": "HumanEval/96"
+      },
+      "source_sha256": "a46489d0e3200b8a9e39f9ae14b0e2597e62e960469d8342ab1d6b65ddd6f4d9",
+      "payload_sha256": "40406a3cc8294c57dc47deb2a8027ad65072597b71fe3eaf6244b496125ee04b"
+    },
+    {
+      "id": "evalplus:HumanEval/101",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 101,
+        "source_id": "HumanEval/101"
+      },
+      "source_sha256": "5de75a0fe2f96b0b1531e23aabc7d0e4137e93761f19926d0a5a47a1458533e1",
+      "payload_sha256": "c07eae055f88b5e8ff883d3edc28fea956758cd3d5e29042c184f085b7edc4f2"
+    },
+    {
+      "id": "evalplus:HumanEval/107",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 107,
+        "source_id": "HumanEval/107"
+      },
+      "source_sha256": "f06f8c656b3c906535e474dc333c9d50305530d17d7226448c6c6f3631f918a6",
+      "payload_sha256": "1dc6d63fa1155784b167652322a0feb896607a54ae9c3e2e68882d604c4b69f2"
+    },
+    {
+      "id": "evalplus:HumanEval/112",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 112,
+        "source_id": "HumanEval/112"
+      },
+      "source_sha256": "221e35023e0a5e49ada723307153c747b151112de306607faff5dc48dc616995",
+      "payload_sha256": "f8d6e1d1080e8c5b313c9468f8bd92702aea0ff3c781943d0ae3d0f5d868477c"
+    },
+    {
+      "id": "evalplus:HumanEval/118",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 118,
+        "source_id": "HumanEval/118"
+      },
+      "source_sha256": "0cb886a062560764084491a9c729d588138353db49923822e90b6ad9b39cb4f9",
+      "payload_sha256": "c14212c4610d7ff69438dbe41f74c673deb50f8fdaa7dc8d3d3ad4f2a031a958"
+    },
+    {
+      "id": "evalplus:HumanEval/124",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 124,
+        "source_id": "HumanEval/124"
+      },
+      "source_sha256": "c5ababf45a78d454b5aa01a67e4f5e90da46384c0633b9e40c5a05ff558a0c45",
+      "payload_sha256": "2e5e55bff3586484069a7f9faa2aef1505e0d4606baae26f69818798625bef2e"
+    },
+    {
+      "id": "evalplus:HumanEval/129",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 129,
+        "source_id": "HumanEval/129"
+      },
+      "source_sha256": "bfb845ccd455d59dfd27efd5871c88b127aaaebf835a6275a58c1b388c5ad1d4",
+      "payload_sha256": "4cadb761ddff4a03ffec0a9f3570c1a26d2b28acc85e4d0252c7278459d8ca0c"
+    },
+    {
+      "id": "evalplus:HumanEval/135",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 135,
+        "source_id": "HumanEval/135"
+      },
+      "source_sha256": "1918d06236c47d670d75ea68baef1b9566530cd42296a79aec70819729396abe",
+      "payload_sha256": "bbcc806c09bf7858ba03d5875d39e28028cfb77064eddc0d7f518fdb4545f145"
+    },
+    {
+      "id": "evalplus:HumanEval/141",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 141,
+        "source_id": "HumanEval/141"
+      },
+      "source_sha256": "f72b3aedb75ccb3fcfcf62068b62d16b8fbe11828980f0b78eaa7e90c7c11426",
+      "payload_sha256": "9d677f919356d34de8c887161562d1136e087e6940a5692d69a03cc0f0029405"
+    },
+    {
+      "id": "evalplus:HumanEval/146",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 146,
+        "source_id": "HumanEval/146"
+      },
+      "source_sha256": "eb9b61962be91b3085ab83bfcc9e7778b2a3336b7a38f55d6d7046fdd0246793",
+      "payload_sha256": "f58d822772456044b7259638ced90a863efbbebf9a52e48facdb1e5c3f3a3fbc"
+    },
+    {
+      "id": "evalplus:HumanEval/152",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 152,
+        "source_id": "HumanEval/152"
+      },
+      "source_sha256": "007ee31382e2041c9cb466735b1c272aeecf1a22b729fdc60ad7e1cdd72ba2e6",
+      "payload_sha256": "7753100a705be7e08e54e8d42651f832ef73911898cc7c52f6b4b712b7b3fd4f"
+    },
+    {
+      "id": "evalplus:HumanEval/157",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 157,
+        "source_id": "HumanEval/157"
+      },
+      "source_sha256": "5feb499ce5a46bb694775ce4971dcfd539fdac70789c43c3e3fe0000efdfb334",
+      "payload_sha256": "db7d4191fcef1ed74fdfa4206fe92a8d6184786903ae428f517a512bdeab4e57"
+    },
+    {
+      "id": "evalplus:HumanEval/163",
+      "category": "evalplus",
+      "source": {
+        "repo": "evalplus/humanevalplus",
+        "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+        "config": "default",
+        "split": "test",
+        "parquet": "data/test-00000-of-00001-5973903632b82d40.parquet",
+        "row_idx": 163,
+        "source_id": "HumanEval/163"
+      },
+      "source_sha256": "51b8c4ed5c3c1739910c811decd9de6d3f90786aff5450712bb0ae0f0a9ce8fa",
+      "payload_sha256": "c23c6d68190b6e50bfff9ad5f31e1b4a383f1a4b8a5c3c15e0c77ca2ebc28922"
+    },
+    {
+      "id": "gsm8k:590",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 590,
+        "source_id": "590"
+      },
+      "source_sha256": "b17eb7ba33dab7770083cda75b83a218181eeb4d050d9d22264b196a3bb934ca",
+      "payload_sha256": "b17eb7ba33dab7770083cda75b83a218181eeb4d050d9d22264b196a3bb934ca"
+    },
+    {
+      "id": "gsm8k:178",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 178,
+        "source_id": "178"
+      },
+      "source_sha256": "a87b0170d71cc2f0dcf8496ab14206c6ee83212d4b9502cf2cacef2c96cd414a",
+      "payload_sha256": "a87b0170d71cc2f0dcf8496ab14206c6ee83212d4b9502cf2cacef2c96cd414a"
+    },
+    {
+      "id": "gsm8k:1025",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1025,
+        "source_id": "1025"
+      },
+      "source_sha256": "166be972f38eb8f48bfccb1c4a2f53e79a56bd197e40999b60b680a9031ca192",
+      "payload_sha256": "166be972f38eb8f48bfccb1c4a2f53e79a56bd197e40999b60b680a9031ca192"
+    },
+    {
+      "id": "gsm8k:890",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 890,
+        "source_id": "890"
+      },
+      "source_sha256": "1e4aca2ed7b2c3668d2c12e826f3c82e5a2ba42fef8aa2fb181e805a28ed22b8",
+      "payload_sha256": "1e4aca2ed7b2c3668d2c12e826f3c82e5a2ba42fef8aa2fb181e805a28ed22b8"
+    },
+    {
+      "id": "gsm8k:686",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 686,
+        "source_id": "686"
+      },
+      "source_sha256": "6fd340e128356a2a7a6ff7a0c5900483c9222ec0817669fb7a2925be0a833db3",
+      "payload_sha256": "6fd340e128356a2a7a6ff7a0c5900483c9222ec0817669fb7a2925be0a833db3"
+    },
+    {
+      "id": "gsm8k:745",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 745,
+        "source_id": "745"
+      },
+      "source_sha256": "495d44d33d3d2e1cfc65d0f1554983cb6ef6ed09795e061d3b3b04f7a7f9a1d5",
+      "payload_sha256": "495d44d33d3d2e1cfc65d0f1554983cb6ef6ed09795e061d3b3b04f7a7f9a1d5"
+    },
+    {
+      "id": "gsm8k:310",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 310,
+        "source_id": "310"
+      },
+      "source_sha256": "a8719e295dd078f41b582a7e816a12929a8e9f3a092a79301f576e98257c8473",
+      "payload_sha256": "a8719e295dd078f41b582a7e816a12929a8e9f3a092a79301f576e98257c8473"
+    },
+    {
+      "id": "gsm8k:365",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 365,
+        "source_id": "365"
+      },
+      "source_sha256": "ad38ea002ba0119d93b2cc91352ba01226bf9dd976abff30d50808f9c7b359ce",
+      "payload_sha256": "ad38ea002ba0119d93b2cc91352ba01226bf9dd976abff30d50808f9c7b359ce"
+    },
+    {
+      "id": "gsm8k:679",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 679,
+        "source_id": "679"
+      },
+      "source_sha256": "77b3bae9aaf6b6267a21f1237af4ed6f6bb242fce0ef28b9cf7fa75580fa2df4",
+      "payload_sha256": "77b3bae9aaf6b6267a21f1237af4ed6f6bb242fce0ef28b9cf7fa75580fa2df4"
+    },
+    {
+      "id": "gsm8k:1151",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1151,
+        "source_id": "1151"
+      },
+      "source_sha256": "914acf5977134b338a85ed069816c2107575d7a007066e31b6bdb5faf497a165",
+      "payload_sha256": "914acf5977134b338a85ed069816c2107575d7a007066e31b6bdb5faf497a165"
+    },
+    {
+      "id": "gsm8k:693",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 693,
+        "source_id": "693"
+      },
+      "source_sha256": "4bfef234e27527b4744e18b068968a9e259f86d4f94199c8ef0bb95e510822b3",
+      "payload_sha256": "4bfef234e27527b4744e18b068968a9e259f86d4f94199c8ef0bb95e510822b3"
+    },
+    {
+      "id": "gsm8k:262",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 262,
+        "source_id": "262"
+      },
+      "source_sha256": "f5939b3766c6836cfe03342e4835f8adf2d36636a3a9a4f4c9eb3d7dccf92025",
+      "payload_sha256": "f5939b3766c6836cfe03342e4835f8adf2d36636a3a9a4f4c9eb3d7dccf92025"
+    },
+    {
+      "id": "gsm8k:949",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 949,
+        "source_id": "949"
+      },
+      "source_sha256": "ba37a944276f46ebbae3d062f228111acb44a2d16fe162c97f92c0d6334d1570",
+      "payload_sha256": "ba37a944276f46ebbae3d062f228111acb44a2d16fe162c97f92c0d6334d1570"
+    },
+    {
+      "id": "gsm8k:29",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 29,
+        "source_id": "29"
+      },
+      "source_sha256": "32f41ec46041b9baebf17e767880771012618ab3a0bbb0cb2335c0aae88670e4",
+      "payload_sha256": "32f41ec46041b9baebf17e767880771012618ab3a0bbb0cb2335c0aae88670e4"
+    },
+    {
+      "id": "gsm8k:914",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 914,
+        "source_id": "914"
+      },
+      "source_sha256": "b966f08f61aaac117b08a125023ed90c37df417ee6dbff80d1b92791e9e88f3b",
+      "payload_sha256": "b966f08f61aaac117b08a125023ed90c37df417ee6dbff80d1b92791e9e88f3b"
+    },
+    {
+      "id": "gsm8k:1098",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1098,
+        "source_id": "1098"
+      },
+      "source_sha256": "785e6247f0c8b1736d131c41f58409166147c28bd4f3922536d4b8efc9f85553",
+      "payload_sha256": "785e6247f0c8b1736d131c41f58409166147c28bd4f3922536d4b8efc9f85553"
+    },
+    {
+      "id": "gsm8k:1001",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1001,
+        "source_id": "1001"
+      },
+      "source_sha256": "cc73bf2fcb520a1b6b378a6a02e80203ea61b5c0c17b0335178fe956745f45e2",
+      "payload_sha256": "cc73bf2fcb520a1b6b378a6a02e80203ea61b5c0c17b0335178fe956745f45e2"
+    },
+    {
+      "id": "gsm8k:269",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 269,
+        "source_id": "269"
+      },
+      "source_sha256": "0cb98ee3d1a3558bde94e8cc93be3c21170766beaee54c67f645d16aee26ab71",
+      "payload_sha256": "0cb98ee3d1a3558bde94e8cc93be3c21170766beaee54c67f645d16aee26ab71"
+    },
+    {
+      "id": "gsm8k:1172",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1172,
+        "source_id": "1172"
+      },
+      "source_sha256": "97f1a023568522033224c0fa45f26169ebf824898ff04c0f721d66ba36c07a39",
+      "payload_sha256": "97f1a023568522033224c0fa45f26169ebf824898ff04c0f721d66ba36c07a39"
+    },
+    {
+      "id": "gsm8k:480",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 480,
+        "source_id": "480"
+      },
+      "source_sha256": "1df3866714df70b263aa014e5d69c4a49451bf01f9506d6422633d860aeecb6d",
+      "payload_sha256": "1df3866714df70b263aa014e5d69c4a49451bf01f9506d6422633d860aeecb6d"
+    },
+    {
+      "id": "gsm8k:816",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 816,
+        "source_id": "816"
+      },
+      "source_sha256": "e8f324cf51dc09d57f3f8ca15b886d52ac07baf0afc9acf1388b6e11b2d96298",
+      "payload_sha256": "e8f324cf51dc09d57f3f8ca15b886d52ac07baf0afc9acf1388b6e11b2d96298"
+    },
+    {
+      "id": "gsm8k:845",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 845,
+        "source_id": "845"
+      },
+      "source_sha256": "eeedaf7741cd629d1b432b4077900bba9a613a002218b04957a103e09b422948",
+      "payload_sha256": "eeedaf7741cd629d1b432b4077900bba9a613a002218b04957a103e09b422948"
+    },
+    {
+      "id": "gsm8k:496",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 496,
+        "source_id": "496"
+      },
+      "source_sha256": "8b0a6ec9363f37f656d9aa45e031c56a369679065d4542039aa3ee2d44199877",
+      "payload_sha256": "8b0a6ec9363f37f656d9aa45e031c56a369679065d4542039aa3ee2d44199877"
+    },
+    {
+      "id": "gsm8k:384",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 384,
+        "source_id": "384"
+      },
+      "source_sha256": "51f1e780876bcbbe8893b533d566d9dbdda9bc4f932cbe2a87783c0f21a14d5c",
+      "payload_sha256": "51f1e780876bcbbe8893b533d566d9dbdda9bc4f932cbe2a87783c0f21a14d5c"
+    },
+    {
+      "id": "gsm8k:1069",
+      "category": "gsm8k",
+      "source": {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "config": "main",
+        "split": "test",
+        "parquet": "main/test-00000-of-00001.parquet",
+        "row_idx": 1069,
+        "source_id": "1069"
+      },
+      "source_sha256": "d43dee378e688848f94f58af2b1097a407fa97541ca7e15b834a0853ef4379ed",
+      "payload_sha256": "d43dee378e688848f94f58af2b1097a407fa97541ca7e15b834a0853ef4379ed"
+    },
+    {
+      "id": "arc_challenge:MDSA_2007_5_2",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 205,
+        "source_id": "MDSA_2007_5_2"
+      },
+      "source_sha256": "bdc5bc02666147db06810ecf37b6a3b1e775b4eedf84c6fd617216214f7966ba",
+      "payload_sha256": "1cce551390db817fc0464a897864c6e27febd103ebb6f3f7fa54034533612663"
+    },
+    {
+      "id": "arc_challenge:MSA_2013_5_11",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 722,
+        "source_id": "MSA_2013_5_11"
+      },
+      "source_sha256": "3d88396e5f19fcd1e7c40fe5e0a75efa7bec266ab25d69b20c6dd1d3bb0b361f",
+      "payload_sha256": "1f13acd0d64c798ed43ce05d28ab857450cbabfaa827d93dfde25d8438f3a084"
+    },
+    {
+      "id": "arc_challenge:Mercury_7090790",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 858,
+        "source_id": "Mercury_7090790"
+      },
+      "source_sha256": "c5a938ac1ab69e89bd72476f90e9dcd1d22f4df96a240297548d806e6ea886f0",
+      "payload_sha256": "2743ad7922333525701527579a421f74d810f0488d3cac72ba03250f92bbb13a"
+    },
+    {
+      "id": "arc_challenge:Mercury_185325",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 188,
+        "source_id": "Mercury_185325"
+      },
+      "source_sha256": "47702a3bcc47ca5c7b3ec1ff1f688c0d00e57c3bdaf1553e7ba10421d1da6939",
+      "payload_sha256": "89195cfece1f75421f8f64e93d908312899f9d325420899062756fa660a84320"
+    },
+    {
+      "id": "arc_challenge:Mercury_7270515",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 759,
+        "source_id": "Mercury_7270515"
+      },
+      "source_sha256": "5f449c943806c6ea8c435bf4718ff0c14a82ba9cbdca41f404fa3518489d5b88",
+      "payload_sha256": "f5af7c0f734718df6f294c35df5e5e51363690f0f045c145609cf635da100cbf"
+    },
+    {
+      "id": "arc_challenge:Mercury_408922",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 799,
+        "source_id": "Mercury_408922"
+      },
+      "source_sha256": "b49000c1137ba988ab57c978875e172def3a2752d13dfcd89192e11438804c13",
+      "payload_sha256": "6761294d210cc9b94e113bbeae1ad672352854a33d04c43ba19dab93c64ca1a0"
+    },
+    {
+      "id": "arc_challenge:Mercury_SC_406451",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 289,
+        "source_id": "Mercury_SC_406451"
+      },
+      "source_sha256": "8524637e220c1caeda497fa991bfb1a51d217e56e916d212b19c8bd501e6ba92",
+      "payload_sha256": "6883f26fb43467396ca5f7b9f77a638919a34b8e26526f789e3420560fd4c41e"
+    },
+    {
+      "id": "arc_challenge:Mercury_405873",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 227,
+        "source_id": "Mercury_405873"
+      },
+      "source_sha256": "4f7a73b5d3212d62dc34acc37c65210fd0dec0c1a29b703012c6be7ee0861b80",
+      "payload_sha256": "a68a7f9358468dc714dff3b7e9e2d9b4f38b32b7f0f8b9737494f8a36f34e83e"
+    },
+    {
+      "id": "arc_challenge:Mercury_7212398",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 45,
+        "source_id": "Mercury_7212398"
+      },
+      "source_sha256": "8f61d84379b707707c923c733a2cd5ea1c97f6ea5ed620199f2f16d3da7145b0",
+      "payload_sha256": "57ca6ad5236c7ef420ca0d1d9f089355180a2651a942b32d563d48d87b0ea7e9"
+    },
+    {
+      "id": "arc_challenge:Mercury_7172270",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 1000,
+        "source_id": "Mercury_7172270"
+      },
+      "source_sha256": "7a8d330fb0f91afbe25e77ccbd08ccdefd540e86997829de276c969d7fb15340",
+      "payload_sha256": "ec20124902b7c032f22bbfafd14f5b09e1f1a7a357e7c87acd8474e021f16715"
+    },
+    {
+      "id": "arc_challenge:Mercury_414352",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 187,
+        "source_id": "Mercury_414352"
+      },
+      "source_sha256": "0980a9b655adf995b0d335380c43829d21f68d835d6742e470d958633831177a",
+      "payload_sha256": "42ca272aa5b8fa45b109e7cfa3c0f054ec69b080968cad19f4268c3c2c969f11"
+    },
+    {
+      "id": "arc_challenge:Mercury_7068635",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 1134,
+        "source_id": "Mercury_7068635"
+      },
+      "source_sha256": "2afd6d1f74a8b377277217554f611694b70199d6ae7cc6223dcf9bbb1fd2addd",
+      "payload_sha256": "42286183ebaf8d3678cf2ccd21f82b693028dd2653c943663f777631fedc6900"
+    },
+    {
+      "id": "arc_challenge:Mercury_7234378",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 1153,
+        "source_id": "Mercury_7234378"
+      },
+      "source_sha256": "ad955980e1a27c2c34324dbee9bfb8fe0efb90e9bf99363dda97d25f6d7feeac",
+      "payload_sha256": "4ac68d5c3c74999656fc9161e3bd032da95497fb45aa2cd062635d5284d3600b"
+    },
+    {
+      "id": "arc_challenge:MCAS_2013_8_29425",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 1058,
+        "source_id": "MCAS_2013_8_29425"
+      },
+      "source_sha256": "71aa32f6d6819d08ea40e1ca109c221b2ac0deeb9029b1dc2e5f95a94c5d8c55",
+      "payload_sha256": "445834f92aa3053e10fb57d37e216801363abceb89bfebc04b6f02f6598c2864"
+    },
+    {
+      "id": "arc_challenge:MDSA_2013_8_20",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 579,
+        "source_id": "MDSA_2013_8_20"
+      },
+      "source_sha256": "0dca7ebb8749cfa493ad97953b67ec07841787499c614696ac4ec08bd7e349a8",
+      "payload_sha256": "fa4d82bf9a66de9850d864385d0f031f9afab37aa238162c2e1acdc7892b63f7"
+    },
+    {
+      "id": "arc_challenge:Mercury_7130778",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 883,
+        "source_id": "Mercury_7130778"
+      },
+      "source_sha256": "d3c77fe3de9c72cd8df5353ffdfddb4767dddfac61af1288fc678b4354f81d3a",
+      "payload_sha256": "dcfdb1b53476824268f6e95a413976c9e8a692d484bf68c956cf581c81bdedbd"
+    },
+    {
+      "id": "arc_challenge:Mercury_7026723",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 935,
+        "source_id": "Mercury_7026723"
+      },
+      "source_sha256": "f6c27f5c318e4abe3a980265efbaec62faac14403527e90fbdf747649858c21c",
+      "payload_sha256": "01dd777f03416684dc434f91672e2f2ff61ae1e1abf83752038d7d61a5f388da"
+    },
+    {
+      "id": "arc_challenge:MCAS_2009_8_12",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 1103,
+        "source_id": "MCAS_2009_8_12"
+      },
+      "source_sha256": "0b081ddf46b53baec10c8952c20e60a9cfe3b7bdfa67351b6685177b45d1d213",
+      "payload_sha256": "d9d4b0b8c857f81b0249e281bfded2bee5b87081c29a235a6a0372c3c86a27dd"
+    },
+    {
+      "id": "arc_challenge:Mercury_SC_401661",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 833,
+        "source_id": "Mercury_SC_401661"
+      },
+      "source_sha256": "c3c59d75230fb9c712c2fc9cfae3b839e879ddbad940b9a525f65eedbd201aa5",
+      "payload_sha256": "8c30e88b93c4ccecaf32d07489d1d04a1cbecbc80dd97d315a3016265e7de6e6"
+    },
+    {
+      "id": "arc_challenge:MCAS_2000_4_30",
+      "category": "arc_challenge",
+      "source": {
+        "repo": "allenai/ai2_arc",
+        "revision": "210d026faf9955653af8916fad021475a3f00453",
+        "config": "ARC-Challenge",
+        "split": "test",
+        "parquet": "ARC-Challenge/test-00000-of-00001.parquet",
+        "row_idx": 300,
+        "source_id": "MCAS_2000_4_30"
+      },
+      "source_sha256": "cdd7bab31c07b2b655e0d026b217cfc89fe2b74c52389fcb9804104f2b0ff591",
+      "payload_sha256": "aa3043d37ece584981073a676e2731b65b5f5306920724cccb4cb3206b5ca9f8"
+    },
+    {
+      "id": "hellaswag:37526",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 8332,
+        "source_id": "37526"
+      },
+      "source_sha256": "1437454d425aaebd14cdf6f962f68d2adbb705995d66a38a90332beb9f09855a",
+      "payload_sha256": "d58dd9c1b25ed4d2bb459c18ca0ba8ce48a5fc6fe7295d2ceca4b0f19eb9cd64"
+    },
+    {
+      "id": "hellaswag:29684",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 7246,
+        "source_id": "29684"
+      },
+      "source_sha256": "1ab7fc71a39a3785a1aac999c65a7048a4c2618a0a24a00972af68b4f8fb18c4",
+      "payload_sha256": "a25cc1ee6f20d8f26fa4bec64153340aa965e34f496d9832b34b85977199d149"
+    },
+    {
+      "id": "hellaswag:17987",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 5655,
+        "source_id": "17987"
+      },
+      "source_sha256": "ecebba957e2a2bd18424a9cbf8de53d5ed855cde91fe7b18ec1436bd65f309b0",
+      "payload_sha256": "d7714fcf39bfdc6114fd4f5cda0f3498a8bc81741544765dd7964e147f86048a"
+    },
+    {
+      "id": "hellaswag:41301",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 8822,
+        "source_id": "41301"
+      },
+      "source_sha256": "fd4759a44fa64bdf793f3632ba7c78585fbb7b2d8fdfe11fdbbd5736eaf6a5c6",
+      "payload_sha256": "f166e0d91f7733422d65d9dbaf3be0de6e61124425b9ecb88d3e05f02fd2dc63"
+    },
+    {
+      "id": "hellaswag:2698",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 3589,
+        "source_id": "2698"
+      },
+      "source_sha256": "de196d3703a6aaeb1be01ff7787b550742493f6497d3339afc51d44f70d23862",
+      "payload_sha256": "f167f0bfe7fcba4247a2666b6745a8bfe4a227765e4c88a41155ce857c0996c4"
+    },
+    {
+      "id": "hellaswag:13548",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 5055,
+        "source_id": "13548"
+      },
+      "source_sha256": "6dd525ac6cdbeb2987bd5dd47495956d389466bdd22084f3c23efc85619aed1e",
+      "payload_sha256": "1a8ae8c0f9efad927ea5c63e8d59a9c3b4745dd37739186b9984689104332217"
+    },
+    {
+      "id": "hellaswag:29803",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 7262,
+        "source_id": "29803"
+      },
+      "source_sha256": "4614daf8dc82ce9da032f4cbdc08bcec76cd277272a2d1a4a7dfe92c7dbe7fba",
+      "payload_sha256": "5e6d928a7a8e51532423c7becc32ffac9d34ef3a0c0846dc80a2572080a8d326"
+    },
+    {
+      "id": "hellaswag:37429",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 8320,
+        "source_id": "37429"
+      },
+      "source_sha256": "fa6bb716b35f2e8aa3abfc658cef88fca829992c0543ddb2d6061e249396fa89",
+      "payload_sha256": "46520b3013a9154b963e6bc97785ac98a68a67d90d13e2bf7c70ba5491914685"
+    },
+    {
+      "id": "hellaswag:30919",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 7397,
+        "source_id": "30919"
+      },
+      "source_sha256": "49ddcd17718671514aee4b78c0e5911ad25853dc44461680e44d9a17ee4cf085",
+      "payload_sha256": "e5267a1c3c7e5bca3a484813b7bfb65a15ecd4f81b88b54140fc9a0288f1358c"
+    },
+    {
+      "id": "hellaswag:29923",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 7276,
+        "source_id": "29923"
+      },
+      "source_sha256": "6cfc0c7fb022a08c166798db9b1ee4fa1d3fd2a2a51b8e69c0f83eca15dd6abc",
+      "payload_sha256": "4f6ce2b3576c2372323c013242c0e189f9801b7955bdb52df5c4ff278c050c33"
+    },
+    {
+      "id": "hellaswag:32958",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 7702,
+        "source_id": "32958"
+      },
+      "source_sha256": "5fa1017408b6d78b93df67c3d7f2163d00d8b63078a64a5be68d07b35fd70687",
+      "payload_sha256": "acaf3c85c09da56df9a3943c45e4fbee1578815759b5618bb3d70000f3e1f6f0"
+    },
+    {
+      "id": "hellaswag:15791",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 5358,
+        "source_id": "15791"
+      },
+      "source_sha256": "fe57df8d6d10aeabc6e6d525ab2585e40c31ef86e1fd1e74cee907fb3bff5f22",
+      "payload_sha256": "921f6b81bcfaf2217c302a9d3ec88ddfbe5c17a3d1079c60f883d891e884935b"
+    },
+    {
+      "id": "hellaswag:9932",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 4536,
+        "source_id": "9932"
+      },
+      "source_sha256": "b38e4f360001c0092941041a04f39a7644d8af1db93727377233f7d55b68af7f",
+      "payload_sha256": "db2f9147b4868769ab103c2f42e982b0976318bf532db80507aba4cf5eb96307"
+    },
+    {
+      "id": "hellaswag:8844",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 635,
+        "source_id": "8844"
+      },
+      "source_sha256": "d11dd03b5bf525b7c7382b6b6ec1cfbaa6d4d2b19237d8ab7545cfe4b46b8db2",
+      "payload_sha256": "197a0d9c970742791eab73659c66b74c808e0a9ad057c14cfdb50aeff01e63d0"
+    },
+    {
+      "id": "hellaswag:39801",
+      "category": "hellaswag",
+      "source": {
+        "repo": "Rowan/hellaswag",
+        "revision": "218ec52e09a7e7462a5400043bb9a69a41d06b76",
+        "config": "default",
+        "split": "validation",
+        "parquet": "data/validation-00000-of-00001.parquet",
+        "row_idx": 8626,
+        "source_id": "39801"
+      },
+      "source_sha256": "bc557b33a0fa35b66ccdb5c4b09b31865604ad3e7971c7e67abefde3eaf32e24",
+      "payload_sha256": "e7396b5d7b7460e18208b28b7a1ae8028025027c7985b65e34308846059723de"
+    },
+    {
+      "id": "practical:p01",
+      "category": "practical",
+      "prompt": "Return only JSON with keys subtotal, tax, total. Subtotal is $28.40 and tax is 7%. Round money to two decimals.",
+      "expected": {
+        "subtotal": 28.4,
+        "tax": 1.99,
+        "total": 30.39
+      },
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "912e903896692590bde1788f7a99ed4cbf50103b448dc3533bfe929616911cf8"
+    },
+    {
+      "id": "practical:p02",
+      "category": "practical",
+      "prompt": "Given the values [8, 3, 11, 3, -2], return only JSON with keys count, sum, min, max, sorted. The sorted value must be an ascending array.",
+      "expected": {
+        "count": 5,
+        "sum": 23,
+        "min": -2,
+        "max": 11,
+        "sorted": [
+          -2,
+          3,
+          3,
+          8,
+          11
+        ]
+      },
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "8fe07621456dbcea0a9ef6a1a3c231d94d0131ec7cddcb5c7442b9a7397e9258"
+    },
+    {
+      "id": "practical:p03",
+      "category": "practical",
+      "prompt": "A CSV has columns sku,quantity,unit_price and rows A7,2,4.50; B2,3,1.25; C9,1,8.00. Return only JSON with keys total_items and total_cost, rounding cost to two decimals.",
+      "expected": {
+        "total_items": 6,
+        "total_cost": 20.75
+      },
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "84c5d6a5d04f46b2df3e29dfe43436654df77617cd58c3564156aadc496ad392"
+    },
+    {
+      "id": "practical:p04",
+      "category": "practical",
+      "prompt": "A task list has [write tests, inspect logs, fix parser]. Return only the exact JSON object {\"first\":\"write tests\",\"last\":\"fix parser\",\"count\":3} with no other text.",
+      "expected": {
+        "first": "write tests",
+        "last": "fix parser",
+        "count": 3
+      },
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "a109a38452a2d30ac3f742cfda8d8afdf710a20dae95750b26c337ec4b8ee36e"
+    },
+    {
+      "id": "practical:p05",
+      "category": "practical",
+      "prompt": "A service returned HTTP 503 and then recovered. Return only one of these labels: RETRY, DELETE, REINSTALL. The safest next action is a bounded retry.",
+      "expected": "RETRY",
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "49845f272773bd1ef5a201ff07d2d54226c4e1432f3316b6c96c4295f92ffb2e"
+    },
+    {
+      "id": "practical:p06",
+      "category": "practical",
+      "prompt": "Convert these records to JSON containing only id and active, preserving order: (u1,true), (u2,false). Return only a JSON array.",
+      "expected": [
+        {
+          "id": "u1",
+          "active": true
+        },
+        {
+          "id": "u2",
+          "active": false
+        }
+      ],
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "d9661278fb582ca747244abf94aea936ea9c40a125c5fd769a2e790f24b5e588"
+    },
+    {
+      "id": "practical:p07",
+      "category": "practical",
+      "prompt": "A meeting starts at 09:35 and lasts 50 minutes. Return only the end time in 24-hour HH:MM format.",
+      "expected": "10:25",
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "b72473047264a547880ff614cb66d16f0142d3234805d11ee5b07f68097eac0b"
+    },
+    {
+      "id": "practical:p08",
+      "category": "practical",
+      "prompt": "Return only the word READY in uppercase. Do not add punctuation or explanation.",
+      "expected": "READY",
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "d6894d36c7b914dcbcd1307c3ef86e0b713cd9e65f86a2d780439d56461b47fa"
+    },
+    {
+      "id": "practical:p09",
+      "category": "practical",
+      "prompt": "A box has 4 red, 7 blue, and 5 green items. Return only JSON with keys total and blue_fraction; fraction must be a reduced string.",
+      "expected": {
+        "total": 16,
+        "blue_fraction": "7/16"
+      },
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "3e6a6947a5dec9b5685bbffa3526a93d59cc6072f6fabe07331930382122c414"
+    },
+    {
+      "id": "practical:p10",
+      "category": "practical",
+      "prompt": "Sort the words alphabetically and return only a JSON array: pear, apple, plum, apricot.",
+      "expected": [
+        "apple",
+        "apricot",
+        "pear",
+        "plum"
+      ],
+      "evaluator": "strict_json_or_exact_v1",
+      "payload_sha256": "452ed67882d532df8887a690a114d7467ea5d919bf432ece298de63dc313a03a"
+    }
+  ],
+  "manifest_sha256": "ec3f171a02b9fa9a12ae66ed2c66c004f1a84cdd29a117189d7e70f6a7e19ab7"
+}
