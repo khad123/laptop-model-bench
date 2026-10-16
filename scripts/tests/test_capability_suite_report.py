@@ -499,10 +499,19 @@ class PilotReportTests(unittest.TestCase):
         self.root = Path(self._temp.name)
         self.results_root = self.root / "results"
         self.run_dir = (self.results_root / manifest.PROTOCOL_VERSION / "runs" / PILOT_RUN_ID)
-        _write_pilot_run(self.run_dir, PILOT_RUN_ID, [
-            (model_key, model_file, _pilot_records(prompt=index))
-            for index, (model_key, model_file) in enumerate(PILOT_MODELS)
-        ] + [(ORPHAN_MODEL[0], ORPHAN_MODEL[1], _pilot_records(prompt=50))])
+        measured = []
+        for index, (model_key, model_file) in enumerate(PILOT_MODELS):
+            records = _pilot_records(prompt=index)
+            if index == 0:
+                # a second scored item for one model, so its per-model ``n`` (2) differs from the
+                # pooled ``n`` (4) and a per-model capability read from the pooled records fails
+                records.append(_pilot_record(
+                    "mmlu_pro", "mmlu_pro-2", correct=True, prompt_tokens=200,
+                    completion_tokens=40, elapsed_seconds=1.0, prompt_tokens_per_second=50.0,
+                    generation_tokens_per_second=10.0))
+            measured.append((model_key, model_file, records))
+        _write_pilot_run(self.run_dir, PILOT_RUN_ID, measured
+                         + [(ORPHAN_MODEL[0], ORPHAN_MODEL[1], _pilot_records(prompt=50))])
         self._write_clean_baseline()
         self.manifest_payload = _manifest()
         self.counts = {"ifeval": 1, "mmlu_pro": 1, "bfcl": 6, "bfcl_irrelevance": 1}
@@ -524,6 +533,7 @@ class PilotReportTests(unittest.TestCase):
 
     def test_the_pilot_report_carries_the_measured_costs_for_every_piloted_model(self):
         payload = self._build()
+        self.assertGreater(len(payload["models"]), 0)
         for model in payload["models"]:
             self.assertIn("ifeval", model["suite_costs"])
             self.assertIsNotNone(model["suite_costs"]["ifeval"]["prompt_tokens"])
@@ -532,14 +542,23 @@ class PilotReportTests(unittest.TestCase):
         # the revision note's point: the pilot returns a capability number, not only cost
         payload = self._build()
         capability = payload["capability"]["mmlu_pro"]
-        self.assertIsNotNone(capability["n"])
-        self.assertIn("chance_corrected", capability)
+        # four scored items pooled over the three fixture models; ``n`` is an int, so ``0`` would
+        # also satisfy ``is not None`` -- assert the real number and the reliability fields
+        self.assertEqual(capability["n"], 4)
+        self.assertEqual(capability["correct"], 4)
+        self.assertEqual(capability["raw_rate"], 1.0)
+        self.assertIsNotNone(capability["chance_corrected"])
         self.assertIn("extraction_failures", capability)
+        self.assertIn("unscored", capability)
 
     def test_the_pilot_answer_records_a_capability_number_per_model_too(self):
         payload = self._build()
+        self.assertGreater(len(payload["models"]), 0)
+        scored = {model["model_key"]: model["capability"]["n"] for model in payload["models"]}
+        # the pooled figure is 4; a per-model figure read from the pooled records would be 4 for
+        # every model, so these per-model numbers (2, 1, 1) are the discriminating assertion
+        self.assertEqual(scored, {"minicpm5-1b": 2, "nanbeige4-2-3b": 1, "orphan": 1})
         for model in payload["models"]:
-            self.assertIsNotNone(model["capability"]["n"])
             self.assertIn("unscored", model["capability"])
 
     def test_the_pilot_report_carries_the_projected_sweep_for_the_candidate_counts(self):
@@ -568,6 +587,57 @@ class PilotReportTests(unittest.TestCase):
         for name in (name for _, name in PILOT_MODELS):
             self.assertNotIn(name, payload["unestimated"])
 
+    def test_the_pilot_report_carries_the_run_status(self):
+        payload = self._build()
+        self.assertEqual(payload["run_status"], "completed")
+
+    def test_a_run_without_run_json_records_an_absent_status_not_completed(self):
+        run_dir = self.results_root / manifest.PROTOCOL_VERSION / "runs" / "no-status-run"
+        _write_pilot_run(run_dir, "no-status-run",
+                         [(ORPHAN_MODEL[0], ORPHAN_MODEL[1], _pilot_records())])
+        (run_dir / "run.json").unlink()
+        payload = report.build_pilot_report(run_dir, self.manifest_payload, self.counts, self.root)
+        self.assertEqual(payload["run_id"], "no-status-run")
+        self.assertIsNone(payload["run_status"])
+        self.assertIn("run_status", payload)
+
+    def test_a_recorded_model_with_no_items_is_listed_unmeasured_and_in_unestimated(self):
+        # R75: a model.json-only directory (an abort before the first item) must not vanish
+        unmeasured_dir = self.run_dir / "aborted-model"
+        unmeasured_dir.mkdir()
+        (unmeasured_dir / "model.json").write_text(
+            json.dumps({"model_file": "Aborted-Q4_K_M.gguf"}), encoding="utf-8")
+        (unmeasured_dir / "resource.json").write_text(
+            json.dumps({"status": "failed", "items_completed": 0}), encoding="utf-8")
+        payload = self._build()
+        self.assertEqual([entry["model_key"] for entry in payload["unmeasured"]],
+                         ["aborted-model"])
+        entry = payload["unmeasured"][0]
+        self.assertEqual(entry["model_file"], "Aborted-Q4_K_M.gguf")
+        self.assertEqual(entry["status"], "failed")
+        self.assertIn("Aborted-Q4_K_M.gguf", payload["unestimated"])
+        self.assertIn("Aborted-Q4_K_M.gguf",
+                      [model["model_file"] for model in payload["projected"]["models"]])
+        self.assertNotIn("Aborted-Q4_K_M.gguf",
+                         [model["model_file"] for model in payload["models"]])
+
+    def test_a_model_with_no_resource_file_records_an_absent_status_not_a_guess(self):
+        unmeasured_dir = self.run_dir / "no-resource-model"
+        unmeasured_dir.mkdir()
+        (unmeasured_dir / "model.json").write_text(
+            json.dumps({"model_file": "NoResource-Q4_K_M.gguf"}), encoding="utf-8")
+        payload = self._build()
+        entry = [item for item in payload["unmeasured"]
+                 if item["model_key"] == "no-resource-model"][0]
+        self.assertIsNone(entry["status"])
+
+    def test_the_pilot_report_states_the_basis_of_the_proposed_counts(self):
+        # the owner's window is not an input, so the payload must state what the proposal rests on
+        payload = self._build()
+        self.assertIn("proposed_basis", payload)
+        self.assertTrue(payload["proposed_basis"])
+        self.assertIn("manifest", payload["proposed_basis"].lower())
+
     def test_the_pilot_report_cites_the_artifacts_it_read(self):
         payload = self._build()
         by_path = {entry["path"]: entry for entry in payload["source_artifacts"]}
@@ -589,10 +659,16 @@ class PilotReportTests(unittest.TestCase):
     def test_the_pilot_report_lands_beside_the_protocol_manifest(self):
         # results/capability-suite-20261016/pilot.json
         protocol = runner.protocol_dir(self.results_root)
+        self.assertEqual(protocol, self.results_root / manifest.PROTOCOL_VERSION)
         report.write_pilot_report(protocol / "pilot.json", self._build())
-        self.assertTrue((protocol / "pilot.json").is_file())
-        self.assertEqual((protocol / "pilot.json").parent, (protocol / "manifest.json").parent)
-        document = json.loads((protocol / "pilot.json").read_text(encoding="utf-8"))
+        pilot = protocol / "pilot.json"
+        self.assertTrue(pilot.is_file())
+        self.assertEqual(pilot.name, "pilot.json")
+        self.assertEqual(pilot.parent, protocol)
+        # it must not land at the results root or inside the run directory instead
+        self.assertFalse((self.results_root / "pilot.json").exists())
+        self.assertFalse((self.run_dir / "pilot.json").exists())
+        document = json.loads(pilot.read_text(encoding="utf-8"))
         self.assertEqual([entry["run_id"] for entry in document["runs"]], [PILOT_RUN_ID])
 
     def test_a_second_pilot_run_merges_by_run_id_rather_than_replacing(self):

@@ -65,6 +65,13 @@ MIN_LEGACY_RATES = 50
 #: The stated basis of the projection's prefill term (§7's own table got this wrong by leaving it
 #: unstated).
 PREFILL_BASIS = "scaled from the pilot model; not measured for this model"
+#: The stated basis of ``proposed_counts``: an unstated approximation is what §7's table already got
+#: wrong, and the owner's window (§15-Q1) is not an argument this function receives, so no search
+#: over it is performed.
+PROPOSED_BASIS = (
+    "the proposed counts are the frozen manifest's suite_counts; no search over the owner's "
+    "window is performed"
+)
 
 #: The one frozen thread count the clean baseline's frozen profile records.
 FROZEN_THREADS = 4
@@ -81,6 +88,7 @@ __all__ = [
     "CLEAN_BASELINE_DIR",
     "MIN_LEGACY_RATES",
     "PREFILL_BASIS",
+    "PROPOSED_BASIS",
     "STANDARD_100_DIR",
     "build_pilot_report",
     "legacy_decode_rates",
@@ -478,12 +486,17 @@ def build_pilot_report(
     the row §15-Q1 chooses -- the owner then sees the cost and the resolution together.
 
     ``capability`` is §10.2's number, per model and pooled, through
-    :func:`capability_suite.scoring.mmlu_pro_summary`; an absent measurement stays ``None``. A model
-    the projection cannot estimate is named in ``unestimated``, never interpolated and never
-    dropped. No wall-clock is recorded, so two runs on the same inputs produce the same payload.
+    :func:`capability_suite.scoring.mmlu_pro_summary`; an absent measurement stays ``None``. Every
+    model the run recorded is accounted for: a directory with a ``model.json`` but no
+    ``items.jsonl`` (a refusal, an abort before the first item, a file-changed abort) is listed in
+    ``unmeasured`` **and** added to the projection's model set, so it is named in ``unestimated``
+    rather than silently absent. ``run_status`` is the status the cited ``run.json`` recorded, and
+    ``None`` when there is none -- never a fabricated ``"completed"``. No wall-clock is recorded, so
+    two runs on the same inputs produce the same payload.
     """
     run_dir = Path(run_dir)
     models: list[dict[str, Any]] = []
+    unmeasured: list[dict[str, Any]] = []
     records_by_model: list[list[dict[str, Any]]] = []
     items_by_model: dict[str, list[dict[str, Any]]] = {}
     cited: list[Path] = []
@@ -491,13 +504,28 @@ def build_pilot_report(
     for model_dir in _model_directories(run_dir):
         checkpoint_path = model_dir / checkpoint.CHECKPOINT_NAME
         identity_path = model_dir / checkpoint.MODEL_JSON_NAME
-        records = checkpoint.load_jsonl(checkpoint_path)
+        resource_path = model_dir / checkpoint.RESOURCE_NAME
         model_key = model_dir.name
         model_file = _load_json(identity_path).get("model_file")
         if not isinstance(model_file, str) or not model_file:
             # the model directory's key is the recorded alias, not the file name; a run whose
             # identity artifact is absent is named by the key rather than by a fabricated file name
             model_file = model_key
+        if not checkpoint_path.is_file():
+            # R75: recorded but never measured -- it must not vanish from either list
+            status = _load_json(resource_path).get("status")
+            unmeasured.append({
+                "model_key": model_key,
+                "model_file": model_file,
+                "status": status if isinstance(status, str) else None,
+            })
+            items_by_model.setdefault(model_file, [])
+            if identity_path.is_file():
+                cited.append(identity_path)
+            if resource_path.is_file():
+                cited.append(resource_path)
+            continue
+        records = checkpoint.load_jsonl(checkpoint_path)
         models.append({
             "model_key": model_key,
             "model_file": model_file,
@@ -511,9 +539,13 @@ def build_pilot_report(
             cited.append(identity_path)
 
     run_json_path = run_dir / checkpoint.RUN_JSON_NAME
-    run_id = _load_json(run_json_path).get("run_id")
+    run_json = _load_json(run_json_path)
+    run_id = run_json.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         run_id = run_dir.name
+    run_status = run_json.get("status")
+    if not isinstance(run_status, str) or not run_status:
+        run_status = None
     if run_json_path.is_file():
         cited.append(run_json_path)
 
@@ -525,11 +557,14 @@ def build_pilot_report(
     return {
         "protocol_version": manifest_payload.get("protocol_version"),
         "run_id": run_id,
+        "run_status": run_status,
         "models": models,
+        "unmeasured": unmeasured,
         "suite_costs": suite_item_costs(all_records),
         "capability": {"mmlu_pro": scoring.mmlu_pro_summary(all_records)},
         "candidate_counts": _sorted_counts(counts),
         "proposed_counts": proposed_counts,
+        "proposed_basis": PROPOSED_BASIS,
         "projected": projected,
         "unestimated": list(projected["unestimated"]),
         "resolution": resolution_table(proposed_counts),
@@ -544,6 +579,11 @@ def write_pilot_report(path: Path, payload: dict[str, Any]) -> None:
     the existing runs are kept and this payload's entry (keyed by its ``run_id``) is added or
     replaced, sorted by ``run_id``. :func:`capability_suite.checkpoint.write_json` is the tree's one
     atomic writer.
+
+    R74: the merge is keyed on ``run_id`` here rather than delegated to
+    ``run_clean_baseline.merge_provenance``, which hardcodes ``model_file`` -- importing it for a
+    ``run_id``-keyed merge would silently drop every prior pilot. Accepted exception; carried to the
+    final whole-branch review.
     """
     path = Path(path)
     recorded = _load_json(path).get("runs")
@@ -562,11 +602,17 @@ def write_pilot_report(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _model_directories(run_dir: Path) -> list[Path]:
-    """Return the run's model directories that carry an ``items.jsonl``, sorted by name."""
+    """Return the run's model directories that carry an ``items.jsonl`` **or** a ``model.json``.
+
+    A directory with only a ``model.json`` is a model the run recorded but never measured -- an
+    abort before the first item, or a file-changed abort -- so it is returned too rather than
+    gated out; R75 requires that no recorded model vanish.
+    """
     if not run_dir.is_dir():
         return []
     return [path for path in sorted(run_dir.iterdir())
-            if path.is_dir() and (path / checkpoint.CHECKPOINT_NAME).is_file()]
+            if path.is_dir() and ((path / checkpoint.CHECKPOINT_NAME).is_file()
+                                  or (path / checkpoint.MODEL_JSON_NAME).is_file())]
 
 
 def _sorted_counts(value: Any) -> dict[str, int]:
