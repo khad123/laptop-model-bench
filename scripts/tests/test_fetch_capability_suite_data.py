@@ -317,7 +317,7 @@ class TransportTests(unittest.TestCase):
 
     def test_the_rows_transport_carries_the_pinned_revision_in_every_url(self):
         opener = _mmlu_opener(total=3, revision="pinned-revision")
-        fetch.fetch_rows("pinned-revision", opener=opener)
+        fetch.fetch_rows("pinned-revision", opener=opener, expected_rows=3)
         self.assertTrue(opener.calls)
         for url in opener.calls:
             self.assertIn("revision=pinned-revision", url)
@@ -327,23 +327,30 @@ class TransportTests(unittest.TestCase):
         rows = fetch.fetch_rows(fetch.MMLU_PRO_REVISION, opener=opener)
         self.assertEqual(len(rows), fetch.MMLU_PRO_ROW_COUNT)
 
+    def test_the_rows_transport_refuses_a_served_total_that_is_not_the_pinned_one(self):
+        opener = _mmlu_opener(total=3, revision=fetch.MMLU_PRO_REVISION)
+        with self.assertRaises(ValueError) as context:
+            fetch.fetch_rows(fetch.MMLU_PRO_REVISION, opener=opener)
+        self.assertIn("serves 3 rows", str(context.exception))
+        self.assertIn(f"pinned {fetch.MMLU_PRO_ROW_COUNT}", str(context.exception))
+
     def test_the_rows_transport_verifies_the_field_set(self):
         opener = _mmlu_opener(total=3, row_field="answer_index", drop=True)
         with self.assertRaises(ValueError) as context:
-            fetch.fetch_rows("rev", opener=opener)
+            fetch.fetch_rows("rev", opener=opener, expected_rows=3)
         self.assertIn("answer_index", str(context.exception))
 
     def test_the_rows_transport_verifies_num_rows_total(self):
         opener = _mmlu_opener(total=3, announced=4)
         with self.assertRaises(ValueError) as context:
-            fetch.fetch_rows("rev", opener=opener)
+            fetch.fetch_rows("rev", opener=opener, expected_rows=3)
         self.assertIn("4", str(context.exception))
         self.assertIn("3", str(context.exception))
 
     def test_a_short_page_refuses(self):
         opener = _mmlu_opener(total=3, short_page=True)
         with self.assertRaises(ValueError):
-            fetch.fetch_rows("rev", opener=opener)
+            fetch.fetch_rows("rev", opener=opener, expected_rows=3)
 
     def test_ifeval_refuses_a_prompt_count_that_is_not_the_pinned_one(self):
         opener = StubOpener({fetch.IFEval_URL: _jsonl(IFEVAL_RECORDS)})
@@ -480,6 +487,33 @@ class ModelDiscoveryTests(unittest.TestCase):
             self.assertEqual(fetch.discover_model_names(Path(temporary)),
                              ["Qwen3.5-4B-Q4_K_M.gguf", "chat.gguf"])
 
+    def test_discovery_drops_a_trailing_mmproj_asset_too(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = Path(temporary) / "models--org--repo" / "snapshots" / "abc"
+            snapshot.mkdir(parents=True)
+            for name in ("Ministral-3-3B-Reasoning-2512-BF16-mmproj.gguf", "chat.gguf"):
+                (snapshot / name).write_bytes(b"x")
+            self.assertEqual(fetch.discover_model_names(Path(temporary)), ["chat.gguf"])
+
+    def test_the_hub_universe_is_the_eighteen_chat_ggufs_with_the_five_projectors_dropped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = Path(temporary) / "models--org--repo" / "snapshots" / "abc"
+            snapshot.mkdir(parents=True)
+            projectors = (
+                "mmproj-google_gemma-3-4b-it-bf16.gguf",
+                "mmproj-Qwen_Qwen3.5-0.8B-bf16.gguf",
+                "mmproj-Qwen_Qwen3.5-2B-bf16.gguf",
+                "mmproj-Qwen_Qwen3.5-4B-bf16.gguf",
+                "Ministral-3-3B-Reasoning-2512-BF16-mmproj.gguf",
+            )
+            chats = [f"chat-{index:02d}.gguf" for index in range(18)]
+            for name in (*projectors, *chats):
+                (snapshot / name).write_bytes(b"x")
+            names = fetch.discover_model_names(Path(temporary))
+            self.assertEqual(len(names), 18)
+            self.assertEqual(names, sorted(chats))
+            self.assertFalse(any("mmproj" in name.lower() for name in names))
+
     def test_an_absent_hub_discovers_nothing_rather_than_guessing(self):
         with tempfile.TemporaryDirectory() as temporary:
             self.assertEqual(fetch.discover_model_names(Path(temporary) / "absent"), [])
@@ -514,6 +548,14 @@ class FreezeTests(unittest.TestCase):
         value, items = _freeze()
         self.assertEqual(value["selection"]["exclusions"]["ifeval:language_mixed_kept"], 1)
         self.assertIn("ifeval:6", _payloads(items))
+
+    def test_the_language_mixed_kept_caveat_is_recorded(self):
+        value, _ = _freeze()
+        caveats = value["selection"]["caveats"]
+        self.assertIn("ifeval:language_mixed_kept", caveats)
+        caveat = caveats["ifeval:language_mixed_kept"]
+        self.assertIn("upper bound", caveat)
+        self.assertEqual(value["selection"]["exclusions"]["ifeval:language_mixed_kept"], 1)
 
     def test_the_ifeval_exclusion_union_is_recorded_once_per_prompt(self):
         value, _ = _freeze()
@@ -568,16 +610,22 @@ class FreezeTests(unittest.TestCase):
         self.assertIn("simple", str(context.exception))
 
     def test_every_frozen_item_carries_a_payload_hash_that_its_payload_matches(self):
-        _, items = _freeze()
-        for item in items:
-            digest = hashlib.sha256(canonical_json(item["payload"])).hexdigest()
-            self.assertEqual(len(digest), 64)
+        value, items = _freeze()
+        payloads = _payloads(items)
+        self.assertTrue(value["items"])
+        for record in value["items"]:
+            self.assertEqual(
+                hashlib.sha256(canonical_json(payloads[record["id"]])).hexdigest(),
+                record["payload_sha256"], record["id"])
 
     def test_every_frozen_item_records_a_source_revision_and_hash(self):
         value, _ = _freeze()
+        sources = value["sources"]
+        self.assertTrue(value["items"])
         for record in value["items"]:
             self.assertTrue(record["source"]["revision"])
-            self.assertEqual(len(record["source_sha256"]), 64)
+            self.assertEqual(record["source_sha256"],
+                             sources[record["source"]["file"]]["sha256"], record["id"])
             self.assertEqual(len(record["payload_sha256"]), 64)
 
     def test_the_manifest_carries_no_retrieval_timestamp(self):
@@ -639,16 +687,16 @@ def _full_ifeval(count=fetch.IFEVAL_PROMPT_COUNT):
 MMLU_CATEGORIES = ("biology", "business", "chemistry", "computer science", "economics",
                    "engineering", "health", "history", "law", "math", "other", "philosophy",
                    "physics", "psychology")
-MMLU_PER_CATEGORY = 11
 
 
-def _full_mmlu():
+def _full_mmlu(count=fetch.MMLU_PRO_ROW_COUNT):
+    """Serve the pinned row count, so the end-to-end gate exercises the real-count path."""
     rows = []
-    for category in MMLU_CATEGORIES:
-        for index in range(MMLU_PER_CATEGORY):
-            rows.append({"question_id": len(rows), "question": f"q{len(rows)}",
-                         "category": category, "options": [f"o{i}" for i in range(10)],
-                         "answer_index": index % 10})
+    for index in range(count):
+        rows.append({"question_id": index, "question": f"q{index}",
+                     "category": MMLU_CATEGORIES[index % len(MMLU_CATEGORIES)],
+                     "options": [f"o{i}" for i in range(10)],
+                     "answer_index": index % 10})
     return rows
 
 
@@ -729,6 +777,18 @@ class FrozenTreeTests(unittest.TestCase):
                              fetch.MMLU_PRO_REVISION)
             self.assertEqual(value["sources"]["BFCL_v3_simple.json"]["revision"],
                              fetch.BFCL_REVISION)
+
+    def test_every_frozen_item_cites_the_source_key_its_hash_comes_from(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            value = manifest.load_manifest(tasks_dir / "manifest.json")
+            self.assertTrue(value["items"])
+            for record in value["items"]:
+                source_file = record["source"]["file"]
+                self.assertIn(source_file, value["sources"], record["id"])
+                self.assertEqual(value["sources"][source_file]["sha256"],
+                                 record["source_sha256"], record["id"])
 
     def test_sources_json_carries_the_timestamp_the_licence_and_the_byte_size(self):
         with tempfile.TemporaryDirectory() as temporary:

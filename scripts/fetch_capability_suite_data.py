@@ -85,6 +85,11 @@ MMLU_PRO_REPO = "TIGER-Lab/MMLU-Pro"
 MMLU_PRO_REVISION = "b189ec765aa7ed75c8acfea42df31dfae71f97be"
 MMLU_PRO_FILE = "data/test-00000-of-00001.parquet"
 MMLU_PRO_ROW_COUNT = 12_032
+#: The source key ``sources.json`` records for the assembled MMLU-Pro test rows. ``MMLU_PRO_FILE``
+#: above is the upstream origin and is carried per item as ``upstream_file``, never as the hashed
+#: artifact: every item's ``source.file`` names the ``sources`` entry whose ``sha256`` is that
+#: item's ``source_sha256``.
+MMLU_PRO_SOURCE_KEY = "mmlu_pro_test_rows"
 MMLU_PRO_INFO_URL = (
     "https://datasets-server.huggingface.co/info"
     f"?dataset={MMLU_PRO_REPO}&revision={MMLU_PRO_REVISION}"
@@ -136,6 +141,17 @@ EXPECTED_FETCH_BYTES = IFEVAL_BYTES + 4_144_185 + 1_667_235
 SCORER_VERSION = "capability-suite-unscored-v0"
 CHECKER_VERSION = "capability-suite-checkers-v0"
 
+#: The caveat recorded for the IFEval prompts that keep a language check beside a scoreable one
+#: (plan Ambiguity 7): prompt-level strict is all-or-nothing, so those prompts can only fail
+#: spuriously, and their strict result is an upper bound on the truth.
+IFEVAL_LANGUAGE_MIXED_CAVEAT = (
+    "The ifeval:language_mixed_kept prompts carry a language: instruction alongside at least one "
+    "scoreable instruction and are kept, because eligibility excludes only a prompt whose "
+    "instructions are entirely language:. Prompt-level strict scoring is all-or-nothing and this "
+    "project has no language checker, so their strict result is an upper bound on the truth: it can "
+    "fail spuriously, never pass spuriously."
+)
+
 #: §9.2's selection rule, written down so the manifest never re-derives the item set from prose.
 SELECTION_RULE = (
     "sha256(f'{suite}|{seed}|{stratum}|{item_id}') ascending within each stratum; "
@@ -155,6 +171,7 @@ __all__ = [
     "BFCL_URL",
     "CHECKER_VERSION",
     "EXPECTED_FETCH_BYTES",
+    "IFEVAL_LANGUAGE_MIXED_CAVEAT",
     "IFEVAL_PROMPT_COUNT",
     "IFEVAL_REVISION",
     "IFEval_URL",
@@ -162,7 +179,9 @@ __all__ = [
     "MMLU_PRO_INFO_URL",
     "MMLU_PRO_PAGE",
     "MMLU_PRO_REVISION",
+    "MMLU_PRO_ROW_COUNT",
     "MMLU_PRO_ROWS_URL",
+    "MMLU_PRO_SOURCE_KEY",
     "RETRY_ATTEMPTS",
     "RETRY_BASE_SECONDS",
     "SCORER_VERSION",
@@ -294,12 +313,17 @@ def _rows_url(revision: str, offset: int) -> str:
     )
 
 
-def fetch_rows(revision: str, *, opener: Opener | None = None) -> list[dict[str, Any]]:
+def fetch_rows(
+    revision: str, *, opener: Opener | None = None, expected_rows: int = MMLU_PRO_ROW_COUNT
+) -> list[dict[str, Any]]:
     """Return every MMLU-Pro test row, paged through the datasets-server JSON API.
 
     The info endpoint is read first for the row count and the feature set, then the rows endpoint is
-    paged until that count is reached. A page that reports another total, serves another page size,
-    or is short or long refuses: a freeze built on a partial page is not the frozen item set.
+    paged until that count is reached. The served count must be the pinned one (§9.1: "the fetch
+    step verifies the field set and the item count (must be 12,032) and refuses otherwise"), and a
+    page that reports another running total or is short or long refuses: a freeze built on a
+    partial page is not the frozen item set. ``expected_rows`` exists only so a fixture can drive a
+    small row set; ``main`` never passes it, so a production fetch always enforces the pin.
     """
     info = fetch_json(_info_url(revision), opener=opener)
     dataset = info.get("dataset_info") if isinstance(info, dict) else None
@@ -312,6 +336,10 @@ def fetch_rows(revision: str, *, opener: Opener | None = None) -> list[dict[str,
     total = split.get("num_examples")
     if not isinstance(total, int) or isinstance(total, bool) or total < 1:
         raise ValueError(f"MMLU-Pro test split records no row count: {total!r}")
+    if total != expected_rows:
+        raise ValueError(
+            f"MMLU-Pro test split serves {total} rows, not the pinned {expected_rows}"
+        )
 
     required = ("question_id", "question", "options", "answer_index", "category")
     missing = [name for name in required if name not in _feature_names(default.get("features"))]
@@ -328,11 +356,6 @@ def fetch_rows(revision: str, *, opener: Opener | None = None) -> list[dict[str,
             raise ValueError(
                 f"MMLU-Pro page at offset {offset} reports {page.get('num_rows_total')} rows, "
                 f"the info endpoint {total}"
-            )
-        if page.get("num_rows_per_page") != MMLU_PRO_PAGE:
-            raise ValueError(
-                f"MMLU-Pro page at offset {offset} serves {page.get('num_rows_per_page')} rows, "
-                f"not the requested {MMLU_PRO_PAGE}"
             )
         entries = page.get("rows")
         if not isinstance(entries, list):
@@ -460,7 +483,7 @@ def discover_model_names(hub: Path | None = None) -> list[str]:
         return []
     names = set()
     for path in root.glob("models--*/snapshots/*/*.gguf"):
-        if path.name.lower().startswith("mmproj"):
+        if "mmproj" in path.name.lower():
             continue
         if path.is_file():
             names.add(path.name)
@@ -543,9 +566,9 @@ def freeze(
               "options": copy.deepcopy(options),
               "answer_index": row["answer_index"],
               "category": row["category"]},
-             _source_record(MMLU_PRO_REPO, MMLU_PRO_REVISION, MMLU_PRO_FILE, index,
-                            str(row["question_id"])),
-             "mmlu_pro_test_rows")
+             _source_record(MMLU_PRO_REPO, MMLU_PRO_REVISION, MMLU_PRO_SOURCE_KEY, index,
+                            str(row["question_id"]), upstream_file=MMLU_PRO_FILE),
+             MMLU_PRO_SOURCE_KEY)
 
     for category in sorted(raw["bfcl"]):
         rows = raw["bfcl"][category]
@@ -628,6 +651,9 @@ def freeze(
                 "ifeval:language_mixed_kept": ifeval_mixed_kept,
                 "mmlu_pro:not_ten_options": mmlu_excluded,
             },
+            "caveats": {
+                "ifeval:language_mixed_kept": IFEVAL_LANGUAGE_MIXED_CAVEAT,
+            },
         },
         "sources": dict(sources),
         "items": records,
@@ -664,10 +690,26 @@ def _add(
         pool.setdefault(stratum, []).append(item_id)
 
 
-def _source_record(repo: str, revision: str, file: str, row_idx: int, source_id: str) -> dict[str, Any]:
-    """Return the pinned provenance one frozen item carries."""
-    return {"repo": repo, "revision": revision, "file": file, "row_idx": row_idx,
-            "source_id": source_id}
+def _source_record(
+    repo: str,
+    revision: str,
+    file: str,
+    row_idx: int,
+    source_id: str,
+    upstream_file: str | None = None,
+) -> dict[str, Any]:
+    """Return the pinned provenance one frozen item carries.
+
+    ``file`` is always the key ``sources`` records, so ``sources[file]["sha256"]`` is the item's
+    own ``source_sha256`` for every suite. Where the hashed artifact is an assembled set rather
+    than an upstream file (MMLU-Pro's rows), the upstream name is carried separately in
+    ``upstream_file``, which claims nothing about what was hashed.
+    """
+    record = {"repo": repo, "revision": revision, "file": file, "row_idx": row_idx,
+              "source_id": source_id}
+    if upstream_file is not None:
+        record["upstream_file"] = upstream_file
+    return record
 
 
 def _kwarg_values(record: dict[str, Any], name: str) -> list[int]:
@@ -784,7 +826,7 @@ def _source_entries(bodies: dict[str, bytes], mmlu_rows: list[dict[str, Any]]) -
         entries[f"possible_answer/BFCL_v3_{category}.json"] = _file_entry(
             url, BFCL_REVISION, _recorded_body(bodies, url), LICENCE_BFCL)
     rows_bytes = canonical_json(mmlu_rows)
-    entries["mmlu_pro_test_rows"] = {
+    entries[MMLU_PRO_SOURCE_KEY] = {
         "url": MMLU_PRO_ROWS_URL,
         "revision": MMLU_PRO_REVISION,
         "sha256": hashlib.sha256(rows_bytes).hexdigest(),
