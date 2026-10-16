@@ -27,10 +27,11 @@ Every refusal has its own message (R49): a missing source, a hash mismatch and a
 three different causes and never share one string. Missing data is never coerced to a count or an
 empty string.
 
-**Task 5 owns ``SCORER_VERSION`` and ``CHECKER_VERSION``.** They are recorded here and inside
-``suite_digest``, and ``freeze`` takes them as parameters rather than reading a module constant, so
-when ``capability_suite.scoring`` lands the values move to their owner and nothing here re-derives
-them.
+**Task 5 owns ``SCORER_VERSION`` and ``CHECKER_VERSION``; this module defines neither.** They live in
+``capability_suite.scoring`` and are recorded here and inside ``suite_digest``. ``freeze`` takes them
+as parameters rather than reading a module constant, and ``main`` passes
+``scoring.SCORER_VERSION`` / ``scoring.CHECKER_VERSION`` -- the single-home rule of Task 2's review
+finding #4 (R58).
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ from urllib.request import Request, urlopen
 
 from capability_suite import data as suite_data
 from capability_suite import manifest
+from capability_suite import scoring
 from capability_suite.manifest import (
     BFCL_IRRELEVANCE,
     DEFAULT_COUNTS,
@@ -137,10 +139,6 @@ LICENCE_BFCL = "apache-2.0"
 #: honest enough to check the 2 GiB floor before the first request.
 EXPECTED_FETCH_BYTES = IFEVAL_BYTES + 4_144_185 + 1_667_235
 
-#: Task 5's to own. Recorded in the frozen manifest and inside ``suite_digest``.
-SCORER_VERSION = "capability-suite-unscored-v0"
-CHECKER_VERSION = "capability-suite-checkers-v0"
-
 #: The caveat recorded for the IFEval prompts that keep a language check beside a scoreable one
 #: (plan Ambiguity 7): prompt-level strict is all-or-nothing, so those prompts can only fail
 #: spuriously, and their strict result is an upper bound on the truth.
@@ -169,7 +167,6 @@ __all__ = [
     "BFCL_POSSIBLE_ANSWER_COUNTS",
     "BFCL_REVISION",
     "BFCL_URL",
-    "CHECKER_VERSION",
     "EXPECTED_FETCH_BYTES",
     "IFEVAL_LANGUAGE_MIXED_CAVEAT",
     "IFEVAL_PROMPT_COUNT",
@@ -184,7 +181,6 @@ __all__ = [
     "MMLU_PRO_SOURCE_KEY",
     "RETRY_ATTEMPTS",
     "RETRY_BASE_SECONDS",
-    "SCORER_VERSION",
     "USER_AGENT",
     "build_plan",
     "check_disk",
@@ -921,8 +917,8 @@ def main(argv: list[str] | None = None) -> int:
         "retrieved_at": retrieved_at,
     }
     manifest_payload, items = freeze(
-        raw, DEFAULT_COUNTS, models=models, scorer_version=SCORER_VERSION,
-        checker_version=CHECKER_VERSION,
+        raw, DEFAULT_COUNTS, models=models, scorer_version=scoring.SCORER_VERSION,
+        checker_version=scoring.CHECKER_VERSION,
     )
     sources_payload = {
         key: {**entry, "retrieved_at": retrieved_at} for key, entry in sources.items()

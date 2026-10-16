@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import fetch_capability_suite_data as fetch
 from capability_suite import data as suite_data
 from capability_suite import manifest
+from capability_suite import scoring
 from standard100.data import canonical_json
 
 
@@ -184,8 +185,8 @@ def _freeze(raw=None, counts=None, models=("model-b.gguf", "model-a.gguf")):
         raw if raw is not None else _small_raw(),
         SMALL_COUNTS if counts is None else counts,
         models=list(models),
-        scorer_version="capability-suite-unscored-v0",
-        checker_version="capability-suite-checkers-v0",
+        scorer_version=scoring.SCORER_VERSION,
+        checker_version=scoring.CHECKER_VERSION,
     )
 
 
@@ -777,6 +778,15 @@ class FrozenTreeTests(unittest.TestCase):
                              fetch.MMLU_PRO_REVISION)
             self.assertEqual(value["sources"]["BFCL_v3_simple.json"]["revision"],
                              fetch.BFCL_REVISION)
+
+    def test_the_written_manifest_records_the_scoring_modules_versions(self):
+        # single home (R58): the fetch defines neither value; it records capability_suite.scoring's
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            value = manifest.load_manifest(tasks_dir / "manifest.json")
+            self.assertEqual(value["scorer_version"], scoring.SCORER_VERSION)
+            self.assertEqual(value["checker_version"], scoring.CHECKER_VERSION)
 
     def test_every_frozen_item_cites_the_source_key_its_hash_comes_from(self):
         with tempfile.TemporaryDirectory() as temporary:
