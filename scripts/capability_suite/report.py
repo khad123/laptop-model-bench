@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 import statistics
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import external_benchmark_runner as external
 from capability_suite import checkpoint, manifest, scoring
@@ -265,6 +265,7 @@ def project_sweep(
     items_by_model: dict[str, list[dict[str, Any]]],
     rates: dict[str, tuple[float, str]],
     counts: dict[str, int],
+    models: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Return the projected sweep: a range and a total, with the unestimated models named.
 
@@ -272,6 +273,11 @@ def project_sweep(
     carries; each model's seconds are those tokens divided by its **recorded** decode rate (and a
     prefill rate scaled from the pilot model, named in :data:`PREFILL_BASIS`). A model with no
     recorded rate is unestimated -- listed and counted, never interpolated and never dropped.
+
+    ``models`` is the full model universe to project for -- the frozen manifest's set (§20). Every
+    name in it is in ``model_count`` and in ``models``, and one the pilot never ran and the legacy
+    table never rated is named in ``unestimated`` rather than silently absent. When it is omitted
+    the universe is the models the records and the rates already name.
     """
     records = [record for name in sorted(items_by_model)
                for record in (items_by_model[name] or [])]
@@ -281,7 +287,8 @@ def project_sweep(
         if isinstance(record, dict) and _is_number(record.get("generation_tokens_per_second"))
     ])
 
-    model_names = sorted(set(items_by_model) | set(rates))
+    universe = {name for name in (models or ()) if isinstance(name, str) and name}
+    model_names = sorted(set(items_by_model) | set(rates) | universe)
     models: list[dict[str, Any]] = []
     unestimated: list[str] = []
     estimable: list[float] = []
@@ -490,9 +497,11 @@ def build_pilot_report(
     model the run recorded is accounted for: a directory with a ``model.json`` but no
     ``items.jsonl`` (a refusal, an abort before the first item, a file-changed abort) is listed in
     ``unmeasured`` **and** added to the projection's model set, so it is named in ``unestimated``
-    rather than silently absent. ``run_status`` is the status the cited ``run.json`` recorded, and
-    ``None`` when there is none -- never a fabricated ``"completed"``. No wall-clock is recorded, so
-    two runs on the same inputs produce the same payload.
+    rather than silently absent. The manifest's own ``models`` set (§20) is fed to the projection
+    too, so a model this pilot never ran and no legacy table ever rated is named in
+    ``unestimated`` rather than dropped from the plan. ``run_status`` is the status the cited
+    ``run.json`` recorded, and ``None`` when there is none -- never a fabricated ``"completed"``. No
+    wall-clock is recorded, so two runs on the same inputs produce the same payload.
     """
     run_dir = Path(run_dir)
     models: list[dict[str, Any]] = []
@@ -552,7 +561,8 @@ def build_pilot_report(
     all_records = [record for records in records_by_model for record in records]
     rates = legacy_decode_rates(root)
     proposed_counts = _sorted_counts(manifest_payload.get("suite_counts"))
-    projected = project_sweep(items_by_model, rates, proposed_counts)
+    projected = project_sweep(items_by_model, rates, proposed_counts,
+                              models=_manifest_models(manifest_payload))
 
     return {
         "protocol_version": manifest_payload.get("protocol_version"),
@@ -621,6 +631,20 @@ def _sorted_counts(value: Any) -> dict[str, int]:
         return {}
     return {name: value[name] for name in sorted(value)
             if isinstance(value[name], int) and not isinstance(value[name], bool)}
+
+
+def _manifest_models(manifest_payload: dict[str, Any]) -> list[str]:
+    """Return the manifest's frozen model set as names, or ``[]`` when it records none.
+
+    This is the projection's universe (§20): a manifest model the pilot never ran and the legacy
+    table never rated is still named in ``unestimated`` rather than silently absent from the plan.
+    A non-list or a non-string entry is skipped rather than fabricated -- an empty universe leaves
+    the models the records and the rates already name untouched.
+    """
+    models = manifest_payload.get("models")
+    if not isinstance(models, list):
+        return []
+    return [name for name in models if isinstance(name, str) and name]
 
 
 def _source_artifacts(

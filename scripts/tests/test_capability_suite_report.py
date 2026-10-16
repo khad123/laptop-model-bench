@@ -442,6 +442,22 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(estimated, [])
         self.assertIsNone(projected["total_seconds"])
 
+    def test_an_explicit_model_set_names_a_model_with_no_record_and_no_rate(self):
+        items = {"Model-A-Q4_K_M.gguf": [_item_record(
+            "ifeval", prompt_tokens=100, completion_tokens=200,
+            prompt_tokens_per_second=50.0, generation_tokens_per_second=10.0)]}
+        projected = report.project_sweep(
+            items, {"Model-A-Q4_K_M.gguf": (5.0, "src")}, {"ifeval": 10},
+            models=["Model-A-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf"])
+        self.assertEqual(projected["unestimated"], ["Qwen3.5-4B-Q4_K_M.gguf"])
+        self.assertEqual(len([entry for entry in projected["models"] if entry["estimated"]]), 1)
+        self.assertEqual(projected["model_count"], 2)
+        entry = [item for item in projected["models"]
+                 if item["model_file"] == "Qwen3.5-4B-Q4_K_M.gguf"][0]
+        self.assertFalse(entry["estimated"])
+        self.assertIsNone(entry["seconds"])
+        self.assertIsNone(entry["decode_tokens_per_second"])
+
 
 def _pilot_record(suite, task_id, **fields) -> dict:
     """Return one engine-shaped item record with every unmeasured field explicitly ``None``."""
@@ -586,6 +602,22 @@ class PilotReportTests(unittest.TestCase):
         self.assertEqual(payload["unestimated"], payload["projected"]["unestimated"])
         for name in (name for _, name in PILOT_MODELS):
             self.assertNotIn(name, payload["unestimated"])
+
+    def test_the_projection_names_every_manifest_model_it_cannot_estimate(self):
+        # the manifest's model universe is fed to the projection: a model no pilot run recorded and
+        # no legacy table rated is named, never interpolated and never dropped, and the estimated
+        # models are counted exactly
+        manifest_payload = _manifest(models=[
+            "MiniCPM5-1B-Q4_K_M.gguf", "Nanbeige4.2-3B-Q4_K_M.gguf",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+        ])
+        payload = report.build_pilot_report(self.run_dir, manifest_payload, self.counts, self.root)
+        self.assertIn("Qwen3.5-4B-Q4_K_M.gguf", payload["unestimated"])
+        self.assertEqual(payload["unestimated"], payload["projected"]["unestimated"])
+        estimated = [entry for entry in payload["projected"]["models"] if entry["estimated"]]
+        self.assertEqual(len(estimated), 2)
+        self.assertEqual({entry["model_file"] for entry in estimated},
+                         {name for _, name in PILOT_MODELS})
 
     def test_the_pilot_report_carries_the_run_status(self):
         payload = self._build()
