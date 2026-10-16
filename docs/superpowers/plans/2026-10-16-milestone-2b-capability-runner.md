@@ -892,40 +892,85 @@ git commit -m "feat(capability): checkpoint per item, refuse a mixed resume, mer
 
 ---
 
-### Task 5: The scoring seam — where scoring stops and why
+### Task 5: The scoring seam — MMLU-Pro scored, IFEval and BFCL deliberately not
+
+> **Revision 2026-10-16 (binding, owner).** This task **grows to implement MMLU-Pro scoring** so the
+> pilot returns one real capability number alongside cost. IFEval's 25 checkers and BFCL's
+> name/required-parameter/normalised-value matching stay **out of 2B**: a partial version of either is
+> wrong in both directions while looking measured. The plan's original `SCORER_VERSION =
+> "capability-suite-unscored-v0"` and its "every suite is unscored" tests are **superseded**. Task 5
+> now owns **both** version constants, which is what closes Task 2's Review-Finding #4 (R58): Task 2's
+> two literals are deleted and imported from here.
 
 **Files:**
 - Create: `scripts/capability_suite/scoring.py`
+- Modify: `scripts/fetch_capability_suite_data.py` (delete its two version literals; import them from here)
 - Test: `scripts/tests/test_capability_suite_scoring.py`
 
 **Interfaces:**
-- Consumes: nothing but the standard library. It must not import `engine`, so the seam is usable without a server.
+- Consumes, **by import, never by reimplementation**: `standard100.scoring.parse_choice(text, labels)` — the tree's one choice-letter extractor; `dashboard.stats.chance_corrected_score(correct, n, num_choices)` — the tree's one chance-correction (§5.1). Both are local, stdlib-only modules; the "standard library only" constraint forbids third-party dependencies, not the project's own modules (Task 3 already imports `run_clean_baseline` by the same rule). It must **not** import `engine`, so the seam is usable without a server.
 - Produces:
-  - `SCORER_VERSION = "capability-suite-unscored-v0"`, `CHECKER_VERSION = "capability-suite-checkers-v0"`
-  - `UNSCORED_FAILURE_TYPE = "awaiting_scorer"`
+  - `SCORER_VERSION = "capability-suite-mmlu-pro-v1"`, `CHECKER_VERSION = "capability-suite-checkers-v0"`
+  - `UNSCORED_FAILURE_TYPE = "awaiting_scorer"`, `MMLU_PRO_NUM_CHOICES = 10`, `MMLU_PRO_CHOICES = tuple("ABCDEFGHIJ")`
   - `TOOL_PARSE_MODES: tuple[str, ...] = ("native", "fallback", "none")`
   - `UNSCORED: dict[str, Any]` — the exactly-four-key dict below
   - `Scorer = Callable[[dict[str, Any], str], dict[str, Any]]`
   - `SCORERS: dict[str, Scorer]` — one entry per suite in `SUITES`
   - `score_item(suite: str, task: dict[str, Any], response: str) -> dict[str, Any]`
   - `is_scored(suite: str) -> bool`
+  - `mmlu_pro_summary(records: list[dict[str, Any]]) -> dict[str, Any]`
   - `artifact_marker() -> dict[str, Any]`
 
-**The boundary, stated as a rule the implementation must obey:** the returned dict is *exactly* `{"correct": None, "parsed_answer": None, "expected_answer": None, "failure_type": UNSCORED_FAILURE_TYPE}` for every suite, mirroring `standard100.scoring.score_task`'s return shape so the scoring plan swaps three callables and changes nothing else. `correct` is `None`, never `False`, and never `0`: a `False` would be a scoring claim no checker supports, and `0` would be a measurement that was never taken (the Global Constraint). `artifact_marker()` returns `{"scored": False, "scorer_version": SCORER_VERSION, "checker_version": CHECKER_VERSION}` and is written into every `model.json` and `resource.json` so no downstream reader can compute an accuracy from an unscored run without noticing. `score_item` raises `ValueError` for a suite not in `SCORERS` — a typo must not silently score nothing.
+**The boundary, stated as a rule the implementation must obey.** The returned dict is *exactly* the four keys `{"correct", "parsed_answer", "expected_answer", "failure_type"}`, mirroring `standard100.scoring.score_task`'s shape so the §10 plan swaps callables and changes nothing else.
+
+- **MMLU-Pro is scored** (§10.2): the answer letter is extracted with `parse_choice(response, MMLU_PRO_CHOICES)`, compared to the task's gold letter (Task 1's `data.materialize_tasks` exposes `answer_index` as a letter), giving `correct: True | False`. An extraction failure is a **failure, not an exclusion** (§5.5): `correct: False`, `parsed_answer: None`, `failure_type: "unparseable_answer"` — the vocabulary `standard100.scoring.score_task` already uses. `expected_answer` carries the gold letter.
+- **IFEval and BFCL return** exactly `{"correct": None, "parsed_answer": None, "expected_answer": None, "failure_type": UNSCORED_FAILURE_TYPE}`. `correct` is `None`, never `False` and never `0`: a `False` would be a scoring claim no checker supports, and `0` a measurement never taken (the Global Constraint). `UNSCORED` is that dict; `SCORERS` maps every name in `manifest.SUITES` to either the MMLU-Pro scorer or a no-op returning `dict(UNSCORED)`.
+- `is_scored(suite)` is `True` for `"mmlu_pro"` and `False` for `"ifeval"`/`"bfcl"`. `score_item` and `is_scored` raise `ValueError` for a suite outside `SCORERS` — a typo must not silently score nothing.
+- `mmlu_pro_summary(records)` is §10.2's aggregate and the pilot's one capability number. Over records whose `suite == "mmlu_pro"` and whose `status` is in `("generated", "failed")`, it returns `{"n", "correct", "raw_rate", "chance_corrected", "extraction_failures", "unscored"}`: `correct` counts `correct is True`; a failed or unparseable item counts as **wrong** (§5.5) but is counted separately; `raw_rate = correct / n`; `chance_corrected = chance_corrected_score(correct, n, MMLU_PRO_NUM_CHOICES)` — §6.2's `num_choices = 10`, the existing lock-tested function used unchanged. `extraction_failures` counts `failure_type == "unparseable_answer"` (§10.2's own reliability record for this protocol). `unscored` counts `correct is None`, so an unscored item can never be silently folded in as wrong. `n == 0` yields `None` for both rates, never `0`. The function is pure and order-independent.
+- `artifact_marker()` returns `{"scored": <every suite in SUITES is scored — False here>, "scored_suites": ["mmlu_pro"], "unscored_suites": ["ifeval", "bfcl"], "scorer_version": SCORER_VERSION, "checker_version": CHECKER_VERSION}`, and is written into every `model.json` and `resource.json`. **The per-suite lists are the reason the marker is not one boolean:** with MMLU-Pro scored, `"scored": False` alone would hide the one number the pilot exists to produce, and `"scored": True` would claim two checkers this plan does not have. A downstream reader can compute an MMLU-Pro accuracy *and* see that IFEval and BFCL have none.
 
 - [ ] **Step 1: Write the failing test**
 
 ```python
 class SeamTests(unittest.TestCase):
-    def test_every_generated_item_is_unscored_not_wrong(self):
-        for suite in manifest.SUITES:
+    def test_ifeval_and_bfcl_items_are_unscored_not_wrong(self):
+        for suite in ("ifeval", "bfcl"):
             self.assertIsNone(scoring.score_item(suite, {"id": "x"}, "some response")["correct"])
 
     def test_an_unscored_value_is_none_never_zero(self):
-        result = scoring.score_item("mmlu_pro", {}, "I")
+        result = scoring.score_item("bfcl", {}, "I")
         self.assertIsNone(result["correct"])
         self.assertIsNot(result["correct"], 0)
         self.assertIsNot(result["correct"], False)
+
+    def test_a_mmlu_pro_letter_matching_the_gold_is_correct(self):
+        # design 10.2: correct == 1 when the extracted letter equals answer_index (as a letter)
+        result = scoring.score_item("mmlu_pro", {"gold": "I"}, "The answer is I")
+        self.assertIs(result["correct"], True)
+        self.assertEqual(result["parsed_answer"], "I")
+        self.assertEqual(result["expected_answer"], "I")
+        self.assertIsNone(result["failure_type"])
+
+    def test_a_mmlu_pro_letter_differing_from_the_gold_is_wrong(self):
+        result = scoring.score_item("mmlu_pro", {"gold": "I"}, "B")
+        self.assertIs(result["correct"], False)
+        self.assertEqual(result["parsed_answer"], "B")
+        self.assertEqual(result["expected_answer"], "I")
+
+    def test_a_mmlu_pro_output_with_no_letter_is_a_failure_not_an_exclusion(self):
+        # design 5.5 / 10.2: extraction failure is a failure, not a dropped item
+        result = scoring.score_item("mmlu_pro", {"gold": "I"}, "I am not sure.")
+        self.assertIs(result["correct"], False)
+        self.assertIsNone(result["parsed_answer"])
+        self.assertEqual(result["failure_type"], "unparseable_answer")
+
+    def test_the_mmlu_pro_letter_parser_is_the_standard_100_one(self):
+        # object identity: a second choice parser would drift (design 4)
+        self.assertIs(scoring.parse_choice, standard100_scoring.parse_choice)
+
+    def test_the_chance_correction_is_the_existing_function(self):
+        # design 5.1 / 6.2: one chance-correction in the tree
+        self.assertIs(scoring.chance_corrected_score, stats.chance_corrected_score)
 
     def test_the_registry_covers_exactly_the_three_suites(self):
         self.assertEqual(sorted(scoring.SCORERS), sorted(manifest.SUITES))
@@ -933,12 +978,16 @@ class SeamTests(unittest.TestCase):
     def test_an_unknown_suite_raises_rather_than_scoring_nothing(self):
         with self.assertRaises(ValueError):
             scoring.score_item("gpqa", {}, "x")
+        with self.assertRaises(ValueError):
+            scoring.is_scored("gpqa")
 
-    def test_is_scored_is_false_for_every_suite_in_this_plan(self):
-        self.assertFalse(any(scoring.is_scored(s) for s in manifest.SUITES))
+    def test_only_mmlu_pro_is_scored(self):
+        self.assertTrue(scoring.is_scored("mmlu_pro"))
+        self.assertFalse(scoring.is_scored("ifeval"))
+        self.assertFalse(scoring.is_scored("bfcl"))
 
     def test_the_return_shape_is_the_standard_100_shape(self):
-        # the same four keys standard100.scoring.score_task returns
+        # the same four keys standard100.scoring.score_task returns, for every suite
 
     def test_the_seam_does_not_compute_tool_parse_mode(self):
         # acquisition is engine.py's; a scorer that guessed it would be a second implementation
@@ -953,14 +1002,51 @@ class SeamTests(unittest.TestCase):
     def test_a_failed_item_and_an_unscored_item_get_different_reasons(self):
         self.assertNotEqual(scoring.UNSCORED_FAILURE_TYPE, "generation_error")
         self.assertNotEqual(scoring.UNSCORED_FAILURE_TYPE, "requires_sandbox_score")
+        self.assertNotEqual(scoring.UNSCORED_FAILURE_TYPE, "unparseable_answer")
+
+
+class SummaryTests(unittest.TestCase):
+    def test_the_summary_applies_the_ten_choice_chance_correction(self):
+        # 8 correct of 10 at 10 choices -> (0.8 - 0.1) / 0.9 * 100 == 77.78
+        records = [{"suite": "mmlu_pro", "status": "generated", "correct": index < 8,
+                    "failure_type": None} for index in range(10)]
+        summary = scoring.mmlu_pro_summary(records)
+        self.assertEqual(summary["n"], 10)
+        self.assertEqual(summary["correct"], 8)
+        self.assertAlmostEqual(summary["raw_rate"], 0.8, places=6)
+        self.assertAlmostEqual(summary["chance_corrected"], 77.78, places=2)
+
+    def test_a_failed_item_counts_as_wrong_and_is_counted_separately(self):
+        # design 5.5: failures stay visible and do not vanish from n
+        ...
+
+    def test_an_unscored_record_is_never_folded_in_as_wrong(self):
+        # correct None is counted under "unscored", never under "correct" and never as a failure
+        ...
+
+    def test_only_mmlu_pro_records_are_summarised(self):
+        ...
+
+    def test_no_records_yields_absent_rates_not_zero(self):
+        summary = scoring.mmlu_pro_summary([])
+        self.assertEqual(summary["n"], 0)
+        self.assertIsNone(summary["raw_rate"])
+        self.assertIsNone(summary["chance_corrected"])
 
 
 class MarkerTests(unittest.TestCase):
-    def test_the_artifact_marker_declares_the_run_unscored(self):
+    def test_the_artifact_marker_declares_the_run_not_fully_scored(self):
         self.assertFalse(scoring.artifact_marker()["scored"])
 
+    def test_the_marker_names_the_scored_and_the_unscored_suites(self):
+        marker = scoring.artifact_marker()
+        self.assertEqual(marker["scored_suites"], ["mmlu_pro"])
+        self.assertEqual(sorted(marker["unscored_suites"]), ["bfcl", "ifeval"])
+
     def test_the_marker_carries_both_versions(self):
-        ...
+        marker = scoring.artifact_marker()
+        self.assertEqual(marker["scorer_version"], scoring.SCORER_VERSION)
+        self.assertEqual(marker["checker_version"], scoring.CHECKER_VERSION)
 
 
 class DigestTests(unittest.TestCase):
@@ -970,8 +1056,10 @@ class DigestTests(unittest.TestCase):
     def test_the_checker_version_is_part_of_the_suite_digest(self):
         ...
 
-    def test_the_recorded_scorer_version_equals_the_module_constant(self):
-        # the frozen manifest's scorer_version is scoring.SCORER_VERSION
+    def test_the_fetch_scripts_version_literals_are_gone(self):
+        # the two values have exactly one home (Task 2 review finding #4 / R58)
+        # no module-level SCORER_VERSION or CHECKER_VERSION survives in fetch_capability_suite_data
+        # and the fetch resolves them from scoring
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -979,25 +1067,33 @@ class DigestTests(unittest.TestCase):
 Run: `python3 scripts/tests/test_capability_suite_scoring.py`
 Expected: FAIL — `ModuleNotFoundError: No module named 'capability_suite.scoring'`
 
-- [ ] **Step 3: Implement the seam**
+- [ ] **Step 3: Implement the scorer, the summary and the marker**
 
-The module is a docstring, five constants, one dict and three one-line functions. The docstring is the deliverable: it states what the scoring plan must replace (`SCORERS`'s three entries and `SCORER_VERSION`), what it may not touch (`score_item`'s signature, the four-key return shape, `artifact_marker`), and the two facts a partially-implemented scorer would get wrong:
+Three things the signatures do not determine.
+
+**MMLU-Pro's scorer is three lines and reuses both existing rules.** `parse_choice(response, MMLU_PRO_CHOICES)` for the letter (`standard100.scoring.parse_choice` — one choice parser in the tree), `task["gold"]` for the expected letter (Task 1 already exposes the index as a letter), and the comparison for `correct`. The one judgement it encodes is §5.5's: an unparseable response is `correct: False` with `failure_type: "unparseable_answer"`, **not** a dropped item — dropping it would silently raise the score by removing the model's worst behaviour, which is the §4 anti-goal.
+
+**`mmlu_pro_summary` is §10.2's aggregate and nothing else.** It must not invent a second denominator: `n` is the count of mmlu_pro records with a durable status, `correct` is `correct is True`, and the correction is `chance_corrected_score(correct, n, 10)` — §6.2's `num_choices = 10` and the existing lock-tested function, unchanged. `extraction_failures` and `unscored` are separate counters precisely so that neither cause can be folded into the other: §10.2 makes the extraction-failure rate its own reliability record for this protocol, and a `correct: None` item is not a wrong answer.
+
+**The docstring is still the deliverable for what is *not* here.** It must state what the §10 plan replaces (`SCORERS`'s two no-op entries and `SCORER_VERSION`), what it may not touch (`score_item`'s signature, the four-key return shape, `artifact_marker`), and the two facts a partially-implemented scorer would get wrong:
 
 - **A partially-correct BFCL matcher is worse than none.** §6.3's matching is name + required-parameter + normalised value against `possible_answer/`'s acceptable-value lists, which the frozen items now carry as `ground_truth` (Task 2). A substring approximation accepts `get_weather` for `get_weather_forecast` and rejects `"Paris"` for `"paris"`; both are wrong, and either would put a wrong number on a page that claims to be measured. The seam therefore returns `None` until the matcher exists, so the *absence* is visible.
-- **`correct: False` for a failure is the runner's, not the scorer's.** §5.5's failures-count-as-wrong is a property of generation; `engine.run_one_item` writes `status: "failed"`, `correct: False`, `failure_type` naming the transport cause, and never calls `score_item`. `checkpoint.completed_task_ids` accepts both `"generated"` and `"failed"`, so a failure is durable and is not retried forever. Three states, three reasons: `False` (failed), `None` + `awaiting_scorer` (generated, unscored), `None` + `requires_sandbox_score` (Standard-100's existing marker, a different cause and a different protocol).
+- **`correct: False` for a transport failure is the runner's, not the scorer's.** §5.5's failures-count-as-wrong is a property of generation; `engine.run_one_item` writes `status: "failed"`, `correct: False`, `failure_type` naming the transport cause, and never calls `score_item`. `checkpoint.completed_task_ids` accepts both `"generated"` and `"failed"`, so a failure is durable and is not retried forever. Three states, three reasons: `False` (failed, runner's), `False` + `unparseable_answer` (generated, scorer's), `None` + `awaiting_scorer` (generated, no checker exists), `None` + `requires_sandbox_score` (Standard-100's marker, a different cause and a different protocol).
 
-`SCORER_VERSION` and `CHECKER_VERSION` are recorded in the frozen manifest and inside `suite_digest`, so a scorer or checker change is a **new protocol** (§6.1) — the plan for §10 must bump them, and the two digest tests hold it to that.
+`SCORER_VERSION` and `CHECKER_VERSION` are recorded in the frozen manifest and inside `suite_digest`, so a scorer or checker change is a **new protocol** (§6.1) — the §10 plan must bump them, and the two digest tests hold it to that. `CHECKER_VERSION` lives here, not in `manifest.py`: Task 1 shipped without it and adding a second home is how a version silently stops matching. Both constants are *deleted* from `scripts/fetch_capability_suite_data.py`, which imports them from this module in `main` — the single-home rule Task 2's review demanded.
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `python3 scripts/tests/test_capability_suite_scoring.py`
-Expected: `OK` (indicative 14 tests).
+Expected: `OK`. Then re-run the fetch's own tests, which the literal removal touches:
+`python3 scripts/tests/test_fetch_capability_suite_data.py` must still be `OK` with no assertion weakened.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add scripts/capability_suite/scoring.py scripts/tests/test_capability_suite_scoring.py
-git commit -m "feat(capability): add the scoring seam and record the run as unscored"
+git add scripts/capability_suite/scoring.py scripts/tests/test_capability_suite_scoring.py \
+        scripts/fetch_capability_suite_data.py scripts/tests/test_fetch_capability_suite_data.py
+git commit -m "feat(capability): score MMLU-Pro, and leave IFEval and BFCL visibly unscored"
 ```
 
 ---
@@ -1519,7 +1615,7 @@ git commit -m "feat(capability): sweep with per-model contention, split hashing,
 - Test: `scripts/tests/test_capability_suite_report.py` (append)
 
 **Interfaces:**
-- Consumes: Tasks 1–7, including `report.plan_lines`, `.resolution_table`, `.legacy_decode_rates`, `.suite_item_costs`, `.project_sweep`; `capability_suite.checkpoint.load_jsonl`, `.write_json`; `capability_suite.manifest.effective_manifest`, `.suite_digest`, `.DEFAULT_COUNTS`; `run_clean_baseline.merge_provenance`.
+- Consumes: Tasks 1–7, including `report.plan_lines`, `.resolution_table`, `.legacy_decode_rates`, `.suite_item_costs`, `.project_sweep`; `capability_suite.checkpoint.load_jsonl`, `.write_json`; `capability_suite.manifest.effective_manifest`, `.suite_digest`, `.DEFAULT_COUNTS`; `capability_suite.scoring.mmlu_pro_summary` (the pilot's one real capability number, §10.2); `run_clean_baseline.merge_provenance`.
 - Produces:
   - `build_pilot_report(run_dir: Path, manifest_payload: dict[str, Any], counts: dict[str, int], root: Path) -> dict[str, Any]`
   - `write_pilot_report(path: Path, payload: dict[str, Any]) -> None`
@@ -1536,6 +1632,14 @@ class PilotReportTests(unittest.TestCase):
         for model in payload["models"]:
             self.assertIn("ifeval", model["suite_costs"])
             self.assertIsNotNone(model["suite_costs"]["ifeval"]["prompt_tokens"])
+
+    def test_the_pilot_report_carries_a_real_mmlu_pro_capability_number(self):
+        # the revision note's point: the pilot returns a capability number, not only cost
+        payload = report.build_pilot_report(run_dir, manifest_payload, counts, root)
+        capability = payload["capability"]["mmlu_pro"]
+        self.assertIsNotNone(capability["n"])
+        self.assertIn("chance_corrected", capability)
+        self.assertIn("extraction_failures", capability)
 
     def test_the_pilot_report_carries_the_projected_sweep_for_the_candidate_counts(self):
         self.assertIn("projected", payload)
@@ -1575,7 +1679,7 @@ Expected: FAIL — `AttributeError: module 'capability_suite.report' has no attr
 
 - [ ] **Step 3: Implement the pilot report and the wiring**
 
-`build_pilot_report` — for each `runs/<run_id>/<model_key>/items.jsonl` under the pilot's run, `checkpoint.load_jsonl` and `suite_item_costs`, then compose `{"protocol_version", "run_id", "models": [{"model_key", "model_file", "suite_costs"}], "suite_costs": <pooled>, "candidate_counts", "proposed_counts", "projected", "unestimated", "resolution", "source_artifacts": [{"path", "mtime", "sha256"}]}`. `proposed_counts` is the largest set of counts the projection supports inside the owner's window, and `resolution` is what `resolution_table` says each of those counts buys (§14 criterion 20) — so the owner's §15-Q1 choice is made with both numbers visible rather than with §7's guesses. `write_pilot_report` merges into an existing `pilot.json` by `run_id` (`run_clean_baseline.merge_provenance`'s rule, R50) and writes atomically; it carries no wall-clock, so two runs on the same inputs produce the same bytes.
+`build_pilot_report` — for each `runs/<run_id>/<model_key>/items.jsonl` under the pilot's run, `checkpoint.load_jsonl` and `suite_item_costs`, then compose `{"protocol_version", "run_id", "models": [{"model_key", "model_file", "suite_costs", "capability"}], "suite_costs": <pooled>, "capability": {"mmlu_pro": <pooled `scoring.mmlu_pro_summary`>}, "candidate_counts", "proposed_counts", "projected", "unestimated", "resolution", "source_artifacts": [{"path", "mtime", "sha256"}]}`. `capability` is the pilot's real MMLU-Pro number per model and pooled — `correct`, `n`, `raw_rate`, `chance_corrected`, `extraction_failures`, `unscored` — recorded beside the cost, because the revision note's whole point is that the pilot returns a capability number and not only a duration. `proposed_counts` is the largest set of counts the projection supports inside the owner's window, and `resolution` is what `resolution_table` says each of those counts buys (§14 criterion 20) — so the owner's §15-Q1 choice is made with both numbers visible rather than with §7's guesses. `write_pilot_report` merges into an existing `pilot.json` by `run_id` (`run_clean_baseline.merge_provenance`'s rule, R50) and writes atomically; it carries no wall-clock, so two runs on the same inputs produce the same bytes.
 
 Wiring: `runner.build_parser()` gains `--pilot-report` (a store-true flag); `main` passes it through to `run_sweep`, and after the sweep writes `report.write_pilot_report(protocol_dir(results_root) / "pilot.json", report.build_pilot_report(...))`. `preflight` prints `report.plan_lines(...)`. `run_sweep`'s signature does not change, which is what the not-a-special-case test asserts.
 
@@ -1641,9 +1745,9 @@ git commit -m "feat(capability): print the plan and resolution, project the swee
 
 **Spec coverage.** §9.1 two scripts, one gate → Task 2 (`test_without_download_no_request_is_made_and_the_exit_code_is_zero`, `check_disk`, `sources.json` with URL/revision/sha256/bytes/timestamp/licence) and Task 7's `test_preflight_refuses_when_the_frozen_items_are_absent_and_names_the_fetch_command`; the rows-not-parquet decision → Task 2 `test_the_rows_transport_requests_one_hundred_rows_per_page` and `test_the_rows_transport_verifies_the_field_set`. §9.2 frozen items in the Standard-100 house style, per-item `payload_sha256`, pinned revisions, seed 42, recorded selection rule, overall `suite_digest`, loader refuses on mismatch, deterministic subsampling, the allocation table → Task 1 in full plus Task 2's `FreezeTests`. §9.3 fixed sorted model order, the frozen profile argv, IFEval → MMLU-Pro → BFCL, one model's failure never stopping the sweep → Task 6 `SuiteOrderTests`, Task 7 `DiscoveryTests`/`AbortTests`, Task 6 `CommandTests`. §9.4 per-item append + `fsync`, the three-key resume rule, refuse-not-mix, malformed final vs interior, duplicate rejection, atomic writes, provenance merge (R50), `aborted_after_failures` → Task 4 in full, Task 6 `ItemRecordTests`, Task 7 `AbortTests`. §9.5 reuse `check_contention` unchanged, called at preflight and before every model, `refused_contended` with the reading, three refusals abort naming the process → Task 7 `ContentionTests`. §9.6 hash the full recorded set once at preflight and only that model's file per model → Task 7 `HashingTests`. §9.7 the whole field table, `VmHWM` not a sample, `pswpout` recorded but never a verdict input, the parsers by import, `server_settings` verbatim → Task 3, Task 6 `ModelBlockTests`, Task 7's preflight. §9.8 recorded cooldown, temperatures at start and end, absent when no sensor → Task 3 `TemperatureTests`, Task 6, Task 7 `test_the_cooldown_is_recorded_and_does_not_run_after_the_last_model`. §9.9 the pilot on the fastest and slowest installed model, an argument-driven mode rather than a special case, its measurements replacing §7's guesses, `pilot.json`, the freeze → Task 8 in full. §6's suites and exclusions → Task 1's templates and caps, Task 2's eligibility rules. §7's cost model and "the pilot is the authority" → Task 8's `ProjectionTests` and Step 5. §4's anti-goals → the "one implementation of every shared rule" constraint, Task 3/Task 4's object-identity tests, Task 7's loopback test. §14 criteria 10–13, 15 (first two clauses), 18, 19, 20 → Tasks 4, 7, 2, 1, 8 respectively.
 
-**Where the scoring boundary is drawn, and why.** Scoring stops at **acquisition**. This plan records a response, the per-item token/rate/elapsed measurements, the tool calls as the server returned them, `tool_parse_mode`, `cache_n`, `finish_reason`, `cap_hit` and a post-hoc loop observation — and records `correct: None` with `failure_type: "awaiting_scorer"` for every generated item, via a `SCORERS` registry whose three entries are one-line no-ops (Task 5). §6's 25 IFEval checkers, MMLU-Pro's letter extraction and BFCL's name/required-parameter/normalised-value matcher are **deferred** to the §10 scoring plan. The reason is §19's own statement of the pilot's purpose: it exists to measure per-item tokens and rates in order to fix sample sizes, and a runner that records responses plus per-item tokens and telemetry satisfies it. The two things that made deferral the *only* correct choice rather than a convenience: (a) §6.3's matching is "not substring match", and a partially-correct matcher is wrong in both directions on a page that claims to be measured, so a half-implemented scorer is worse than none; (b) `correct` must then be `None`, never `False` and never `0`, so no accuracy *can* be computed by accident from an unscored artifact — and `artifact_marker()` puts that fact in the artifact rather than in a document. The seam is exact and testable: the four-key return shape is `standard100.scoring.score_task`'s, `score_item(suite, task, response)` takes no status (so it cannot judge a failure), `tool_parse_mode` is deliberately **not** in it (that is `engine`'s acquisition), `SCORERS`'s keys are `manifest.SUITES`, and `SCORER_VERSION`/`CHECKER_VERSION` sit inside `suite_digest`, so when the scoring plan replaces the three entries and bumps the versions the runner changes not at all and the result is a **new `comparable_group`** (§6.1's checker rule) rather than a re-run. `correct: False` for a transport failure stays the runner's, mirroring `standard100/runner.py`'s existing convention, and `checkpoint.completed_task_ids` accepts `"failed"` so a failure is durable and not retried forever.
+**Where the scoring boundary is drawn, and why.** Scoring now stops after **MMLU-Pro**. This plan records a response, the per-item token/rate/elapsed measurements, the tool calls as the server returned them, `tool_parse_mode`, `cache_n`, `finish_reason`, `cap_hit` and a post-hoc loop observation; it **scores** every MMLU-Pro item (Task 5, per the revision note) and records `correct: None` with `failure_type: "awaiting_scorer"` for every IFEval and BFCL item, via a `SCORERS` registry whose two remaining no-ops are one-liners. §6's 25 IFEval checkers and BFCL's name/required-parameter/normalised-value matcher are **deferred** to the §10 scoring plan. §19's own statement of the pilot's purpose is why MMLU-Pro was added rather than deferred: the pilot is the measurement that fixes sample sizes, and it is worth far more with a real capability number beside the cost. §6.3's matching is "not substring match", and a partially-correct matcher is wrong in both directions on a page that claims to be measured, so a half-implemented scorer is worse than none — which is exactly why BFCL stays out and why MMLU-Pro's three-line letter comparison was judged safe to include. For IFEval and BFCL `correct` stays `None`, never `False` and never `0`, so no accuracy *can* be computed by accident from an unscored item — and `artifact_marker()` puts that fact, per suite, in the artifact rather than in a document. The seam is exact and testable: the four-key return shape is `standard100.scoring.score_task`'s, `score_item(suite, task, response)` takes no status (so it cannot judge a failure), `tool_parse_mode` is deliberately **not** in it (that is `engine`'s acquisition), `SCORERS`'s keys are `manifest.SUITES`, and `SCORER_VERSION`/`CHECKER_VERSION` sit inside `suite_digest`, so when the §10 plan replaces the two no-ops and bumps the versions the runner changes not at all and the result is a **new `comparable_group`** (§6.1's checker rule) rather than a re-run. `correct: False` for a transport failure stays the runner's, mirroring `standard100/runner.py`'s existing convention, and `checkpoint.completed_task_ids` accepts `"failed"` so a failure is durable and not retried forever.
 
-**Step scan.** Eight tasks, each with a failing test, a failing run, an implementation, a passing run and a commit — except Task 2 and Task 8, which additionally carry a real, gated, one-shot execution step (the download behind `y`; the pilot on two real models) whose figures cannot be produced by a unit test and are therefore recorded in the task report against the measured table above. Tasks 1, 2, 3, 4, 6, 7 and 8 carry the algorithm prose a signature cannot determine (the selection key's component order, the three allocation rules, the two eligibility thresholds, the absent-not-zero rules for `VmHWM`/swap/`MemAvailable`, the resume refusal, the tool-call fallback's two accepted shapes, the three allocation-free report rules and the projection's stated prefill approximation). Task 5 is deliberately three one-line functions whose *docstring* is the deliverable, and Task 7's runner wiring is mechanical with one invariant each. No task transcribes a body its signature already determines.
+**Step scan.** Eight tasks, each with a failing test, a failing run, an implementation, a passing run and a commit — except Task 2 and Task 8, which additionally carry a real, gated, one-shot execution step (the download behind `y`; the pilot on two real models) whose figures cannot be produced by a unit test and are therefore recorded in the task report against the measured table above. Tasks 1, 2, 3, 4, 6, 7 and 8 carry the algorithm prose a signature cannot determine (the selection key's component order, the three allocation rules, the two eligibility thresholds, the absent-not-zero rules for `VmHWM`/swap/`MemAvailable`, the resume refusal, the tool-call fallback's two accepted shapes, the three allocation-free report rules and the projection's stated prefill approximation). Task 5 is a small module whose *docstring* is as much the deliverable as its three functions, and Task 7's runner wiring is mechanical with one invariant each. No task transcribes a body its signature already determines.
 
 **Type consistency.** `manifest.py`'s constants and pure functions are defined once in Task 1 and used unchanged by Tasks 2, 5, 7 and 8. `data.materialize_tasks(manifest, items_path)`'s task dict is the only shape the engine and the report see, defined in Task 1 and consumed by Tasks 6, 7 and 8. `telemetry.PidTelemetry` is defined in Task 3 and consumed by Task 6's model block. `checkpoint.ResumeKey` is defined in Task 4 and consumed by Tasks 6 and 7; `checkpoint.completed_task_ids` is the single implementation of the resume rule, called from `runner` only. `scoring.SCORERS`/`score_item`/`artifact_marker` are defined in Task 5 and consumed by Task 6 only. `server.ServerSession` and `engine.run_one_model` are defined in Task 6 and consumed by Task 7. `report.plan_lines`/`resolution_table` are defined in Task 7 and consumed by Task 7's `preflight`; `report.build_pilot_report` is appended in Task 8 and consumed by Task 8's `main`. `identity.mint_run_id`/`read_run_identities` are **not re-defined**: Task 7 imports them, and `identity.ProtocolManifest`/`RunIdentity` are the only place a `run_id` or a `primary_run_id` is read back. One name, one value: `settings_fingerprint` (resolution 2) and the pair `manifest_digest`/`suite_digest` (resolution 3) never appear with a second spelling.
 
