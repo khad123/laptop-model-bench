@@ -190,6 +190,7 @@ def run_one_model(
     *,
     consecutive_failure_limit: int,
     progress: Callable[[str], None] = print,
+    available_ram_pre_gib: float | None = None,
 ) -> dict[str, Any]:
     """Run one model's pending items in suite order and return its model block.
 
@@ -199,6 +200,10 @@ def run_one_model(
     "aborted_after_failures"`` with the reason recorded -- while every item it did complete stays in
     the block. ``model.json`` and ``resource.json`` are written through ``checkpoint.write_json``
     and both carry ``scoring.artifact_marker()``.
+
+    ``available_ram_pre_gib`` is the pre-run ``MemAvailable`` the runner's contention check consumed
+    for this model (§9.7); it is recorded verbatim and defaults to ``None`` when a caller has no
+    such reading, never to a fabricated ``0.0``.
     """
     model = Path(model)
     run_dir = Path(run_dir)
@@ -319,7 +324,14 @@ def run_one_model(
         "cpu_temp_start_sensor": cpu_start_label,
         "cpu_temp_end_c": cpu_end,
         "cpu_temp_end_sensor": cpu_end_label,
-        "telemetry": telemetry_record,
+        # §9.7's flat telemetry fields, one spelling per value: the sampler's summary is written at
+        # the top level, never nested under a second name for the same measurement.
+        "peak_rss_gib": telemetry_record["peak_rss_gib"],
+        "swap_in_gib": telemetry_record["swap_in_gib"],
+        "swap_out_gib": telemetry_record["swap_out_gib"],
+        "available_ram_gib": telemetry_record["available_ram_gib"],
+        "sample_count": telemetry_record["sample_count"],
+        "available_ram_pre_gib": available_ram_pre_gib,
         "items_completed": items_completed,
         "items_failed": items_failed,
         "wall_seconds": round(time.monotonic() - started, 3),

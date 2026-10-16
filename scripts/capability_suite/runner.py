@@ -500,6 +500,7 @@ def run_sweep(
                     consecutive_failure_limit=settings.get("consecutive_failures",
                                                            DEFAULT_CONSECUTIVE_FAILURES),
                     progress=progress,
+                    available_ram_pre_gib=available,
                 )
             except Exception as exc:
                 # an engine-raised failure -- a ValueError from a corrupt checkpoint included --

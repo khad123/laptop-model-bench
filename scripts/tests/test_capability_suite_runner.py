@@ -123,12 +123,13 @@ class _FakeEngine:
         self.by_model = by_model or {}
 
     def __call__(self, model, tasks, run_dir, settings, key, run_id, *,
-                 consecutive_failure_limit, progress=print):
+                 consecutive_failure_limit, progress=print, available_ram_pre_gib=None):
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         self.calls.append({
             "model": Path(model), "tasks": tasks, "run_dir": Path(run_dir),
             "settings": settings, "key": key, "run_id": run_id,
             "consecutive_failure_limit": consecutive_failure_limit,
+            "available_ram_pre_gib": available_ram_pre_gib,
         })
         outcome = self.by_model.get(Path(model).name, self.result)
         if outcome is None:
@@ -388,6 +389,8 @@ class ContentionTests(ContentionTestCase):
         # each recorded reading is the one the check consumed
         self.assertAlmostEqual(consumed[1][0], result["models"][0]["available_ram_pre_gib"], places=2)
         self.assertAlmostEqual(consumed[2][0], result["models"][1]["available_ram_pre_gib"], places=2)
+        # and the engine receives that same reading for its resource artifact
+        self.assertAlmostEqual(engine_fake.calls[0]["available_ram_pre_gib"], 6.0, places=2)
 
     def test_a_single_refusal_does_not_abort_the_sweep(self):
         result, engine_fake, _ = self._sweep(
@@ -1102,10 +1105,11 @@ class _ArtifactWritingEngine(_FakeEngine):
     """A fake engine that leaves the artifacts the pilot report reads behind."""
 
     def __call__(self, model, tasks, run_dir, settings, key, run_id, *,
-                 consecutive_failure_limit, progress=print):
+                 consecutive_failure_limit, progress=print, available_ram_pre_gib=None):
         block = super().__call__(model, tasks, run_dir, settings, key, run_id,
                                  consecutive_failure_limit=consecutive_failure_limit,
-                                 progress=progress)
+                                 progress=progress,
+                                 available_ram_pre_gib=available_ram_pre_gib)
         directory = Path(run_dir)
         (directory / "model.json").write_text(
             json.dumps({"model_file": Path(model).name}), encoding="utf-8")

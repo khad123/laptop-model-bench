@@ -425,6 +425,19 @@ class _FakeSampler:
         return telemetry.PidTelemetry(0.25, 0.0, 0.0, 4.0, 2)
 
 
+class _AbsentSampler:
+    """A sampler whose every measurement is absent: ``None``, never a fabricated zero."""
+
+    def __init__(self, pid, *args, **kwargs):
+        self.pid = pid
+
+    def start(self):
+        pass
+
+    def stop(self):
+        return telemetry.PidTelemetry(None, None, None, None, 0)
+
+
 class ModelTestCase(EngineTestCase):
     def setUp(self):
         super().setUp()
@@ -432,7 +445,7 @@ class ModelTestCase(EngineTestCase):
         self.run_dir = self.tmp / "model"
 
     def _run(self, tasks, *, generated=None, side_effect=None, settings=None, limit=5,
-             sampler=None, session=None):
+             sampler=None, session=None, available_ram_pre_gib=None):
         settings = settings if settings is not None else {
             "context": 4096, "threads": 4, "task_timeout_seconds": 180,
         }
@@ -451,6 +464,7 @@ class ModelTestCase(EngineTestCase):
         block = engine.run_one_model(
             MODEL, tasks, self.run_dir, settings, KEY, RUN_ID,
             consecutive_failure_limit=limit, progress=lambda message: None,
+            available_ram_pre_gib=available_ram_pre_gib,
         )
         return block, generator
 
@@ -538,10 +552,39 @@ class ModelBlockTests(ModelTestCase):
         self.assertLess(events.index("temperature"), events.index("session.start"))
         self.assertLess(events.index("session.start"), events.index("sampler.start"))
         self.assertLess(events.index("sampler.start"), events.index("generate"))
-        self.assertEqual(block["telemetry"]["peak_rss_gib"], 0.5)
-        self.assertEqual(block["telemetry"]["sample_count"], 4)
+        self.assertEqual(block["peak_rss_gib"], 0.5)
+        self.assertEqual(block["swap_in_gib"], 0.1)
+        self.assertEqual(block["swap_out_gib"], 0.2)
+        self.assertEqual(block["available_ram_gib"], 3.0)
+        self.assertEqual(block["sample_count"], 4)
+        self.assertNotIn("telemetry", block)
         self.assertEqual(block["cpu_temp_start_c"], 48.0)
         self.assertEqual(block["cpu_temp_end_c"], 48.0)
+
+    def test_the_resource_flattens_telemetry_and_records_the_pre_run_reading(self):
+        block, _ = self._run([_task("ifeval", 1)], available_ram_pre_gib=2.5)
+        for field in ("peak_rss_gib", "swap_in_gib", "swap_out_gib", "available_ram_gib",
+                      "available_ram_pre_gib", "sample_count", "wall_seconds",
+                      "max_context_used_tokens", "cpu_temp_start_c", "cpu_temp_end_c",
+                      "cooldown_seconds", "server_settings", "items_completed", "items_failed"):
+            self.assertIn(field, block, field)
+        # one spelling per value: the sampler summary is flat, never nested
+        self.assertNotIn("telemetry", block)
+        self.assertEqual(block["available_ram_pre_gib"], 2.5)
+        resource = json.loads((self.run_dir / "resource.json").read_text(encoding="utf-8"))
+        self.assertNotIn("telemetry", resource)
+        self.assertEqual(resource["available_ram_pre_gib"], 2.5)
+        for field in ("peak_rss_gib", "swap_in_gib", "swap_out_gib", "available_ram_gib"):
+            self.assertEqual(resource[field], block[field], field)
+
+    def test_an_absent_measurement_is_none_never_a_fabricated_zero(self):
+        block, _ = self._run([_task("ifeval", 1)], sampler=_AbsentSampler)
+        for field in ("peak_rss_gib", "swap_in_gib", "swap_out_gib", "available_ram_gib"):
+            self.assertIsNone(block[field], field)
+        self.assertEqual(block["sample_count"], 0)
+        resource = json.loads((self.run_dir / "resource.json").read_text(encoding="utf-8"))
+        for field in ("peak_rss_gib", "swap_in_gib", "swap_out_gib", "available_ram_gib"):
+            self.assertIsNone(resource[field], field)
 
     def test_a_model_whose_items_are_all_resumed_reports_them_without_measuring(self):
         tasks = [_task("ifeval", 1), _task("mmlu_pro", 1)]
