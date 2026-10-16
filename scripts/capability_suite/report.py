@@ -265,7 +265,7 @@ def project_sweep(
     items_by_model: dict[str, list[dict[str, Any]]],
     rates: dict[str, tuple[float, str]],
     counts: dict[str, int],
-    models: Iterable[str] | None = None,
+    model_universe: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Return the projected sweep: a range and a total, with the unestimated models named.
 
@@ -274,10 +274,12 @@ def project_sweep(
     prefill rate scaled from the pilot model, named in :data:`PREFILL_BASIS`). A model with no
     recorded rate is unestimated -- listed and counted, never interpolated and never dropped.
 
-    ``models`` is the full model universe to project for -- the frozen manifest's set (§20). Every
-    name in it is in ``model_count`` and in ``models``, and one the pilot never ran and the legacy
-    table never rated is named in ``unestimated`` rather than silently absent. When it is omitted
-    the universe is the models the records and the rates already name.
+    ``model_universe`` is the full model universe to project for -- the frozen manifest's set (§20).
+    Every name in it is in ``model_count`` and in ``models``, and one the pilot never ran and the
+    legacy table never rated is named in ``unestimated`` rather than silently absent. When it is
+    omitted the universe is the models the records and the rates already name. (It is deliberately
+    not named ``models``: the loop below builds a ``models`` list of per-model entries, and a
+    shadowed name would let a future edit bind the wrong one.)
     """
     records = [record for name in sorted(items_by_model)
                for record in (items_by_model[name] or [])]
@@ -287,7 +289,7 @@ def project_sweep(
         if isinstance(record, dict) and _is_number(record.get("generation_tokens_per_second"))
     ])
 
-    universe = {name for name in (models or ()) if isinstance(name, str) and name}
+    universe = {name for name in (model_universe or ()) if isinstance(name, str) and name}
     model_names = sorted(set(items_by_model) | set(rates) | universe)
     models: list[dict[str, Any]] = []
     unestimated: list[str] = []
@@ -562,7 +564,7 @@ def build_pilot_report(
     rates = legacy_decode_rates(root)
     proposed_counts = _sorted_counts(manifest_payload.get("suite_counts"))
     projected = project_sweep(items_by_model, rates, proposed_counts,
-                              models=_manifest_models(manifest_payload))
+                              model_universe=_manifest_models(manifest_payload))
 
     return {
         "protocol_version": manifest_payload.get("protocol_version"),

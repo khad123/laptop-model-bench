@@ -150,6 +150,7 @@ class _FakeEngine:
                          sum(1 for item in block["items"] if item.get("status") == "failed"))
         block.setdefault("cooldown_seconds", settings.get("cooldown_seconds"))
         block.setdefault("wall_seconds", 1.0)
+        block.setdefault("available_ram_pre_gib", available_ram_pre_gib)
         return block
 
     def called_for(self, name):

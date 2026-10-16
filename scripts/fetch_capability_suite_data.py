@@ -610,6 +610,9 @@ def _translate_schema(node: Any, mapped: dict[str, int], dropped: dict[str, int]
     if isinstance(value, str):
         replacement = translate_bfcl_type(value)
         if replacement is None:
+            # an unrecognised name -- including the frozen set's single literal "" (one node is
+            # exactly ``"type": ""``) -- is dropped rather than guessed at; JSON Schema without a
+            # "type" is permissive, not wrong
             del result["type"]
             dropped[value] = dropped.get(value, 0) + 1
         elif replacement != value:
@@ -726,8 +729,7 @@ def freeze(
                 raise ValueError(f"BFCL item {category}_{index} has no ground truth")
             _add(catalogue, candidates["bfcl"], f"bfcl:{category}_{index}", "bfcl", [category],
                  {"question": copy.deepcopy(record["question"]),
-                  "function": translate_bfcl_functions(record["function"], bfcl_mapped,
-                                                       bfcl_dropped),
+                  "function": copy.deepcopy(record["function"]),
                   "ground_truth": copy.deepcopy(ground_truth),
                   "tool_calls": category != BFCL_IRRELEVANCE},
                  _source_record(BFCL_REPO, BFCL_REVISION, f"BFCL_v3_{category}.json", index,
@@ -755,15 +757,26 @@ def freeze(
     payloads: dict[str, dict[str, Any]] = {}
     for item_id in selected:
         entry = catalogue[item_id]
+        payload = entry["payload"]
+        if entry["suite"] == "bfcl":
+            # Translate while assembling the frozen payload, so the recorded counts are provably the
+            # frozen payloads' counts rather than the full candidate pool's (1,390 rows fetched,
+            # 144 drawn): the record is the manifest's evidence for "the frozen payload is exactly
+            # what is sent".
+            payload = {
+                **payload,
+                "function": translate_bfcl_functions(payload["function"], bfcl_mapped,
+                                                     bfcl_dropped),
+            }
         records.append({
             "id": item_id,
             "suite": entry["suite"],
             "stratum": entry["strata"][0],
             "source": entry["source"],
             "source_sha256": sources[entry["source_key"]]["sha256"],
-            "payload_sha256": hashlib.sha256(canonical_json(entry["payload"])).hexdigest(),
+            "payload_sha256": hashlib.sha256(canonical_json(payload)).hexdigest(),
         })
-        payloads[item_id] = entry["payload"]
+        payloads[item_id] = payload
     records.sort(key=lambda record: (_SUITE_ORDER[record["suite"]], record["id"]))
     items = [{"id": record["id"], "payload": payloads[record["id"]]} for record in records]
 

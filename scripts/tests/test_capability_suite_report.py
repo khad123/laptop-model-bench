@@ -448,7 +448,7 @@ class ProjectionTests(unittest.TestCase):
             prompt_tokens_per_second=50.0, generation_tokens_per_second=10.0)]}
         projected = report.project_sweep(
             items, {"Model-A-Q4_K_M.gguf": (5.0, "src")}, {"ifeval": 10},
-            models=["Model-A-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf"])
+            model_universe=["Model-A-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf"])
         self.assertEqual(projected["unestimated"], ["Qwen3.5-4B-Q4_K_M.gguf"])
         self.assertEqual(len([entry for entry in projected["models"] if entry["estimated"]]), 1)
         self.assertEqual(projected["model_count"], 2)

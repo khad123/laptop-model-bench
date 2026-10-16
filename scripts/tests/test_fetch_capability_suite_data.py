@@ -207,6 +207,25 @@ def _small_raw():
     }
 
 
+def _pool_raw(per_category):
+    """A raw source whose BFCL candidate pool is ``per_category`` rows per stratum.
+
+    ``SMALL_COUNTS`` draws one item per AST category plus one irrelevance item, so with
+    ``per_category > 1`` the candidate pool is strictly larger than the draw -- the shape a real
+    fetch has (1,390 pinned rows, 144 drawn) and the shape the one-row fixture cannot show.
+    """
+    raw = _small_raw()
+    raw["bfcl"] = {
+        category: [_bfcl_record(category, index) for index in range(per_category)]
+        for category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE)
+    }
+    raw["bfcl_possible_answer"] = {
+        category: [_bfcl_answer(category, index) for index in range(per_category)]
+        for category in BFCL_SMALL_CATEGORIES
+    }
+    return raw
+
+
 SMALL_COUNTS = {"ifeval": 3, "mmlu_pro": 6, "bfcl": 6, "bfcl_irrelevance": 1}
 
 
@@ -984,6 +1003,52 @@ class FreezeTests(unittest.TestCase):
         self.assertNotIn("long", record["mapped"])
         self.assertTrue(all(count > 0 for count in record["mapped"].values()))
         self.assertTrue(all(count > 0 for count in record["dropped"].values()))
+
+    def test_the_recorded_counts_are_the_frozen_payloads_not_the_candidate_pool(self):
+        # the real fetch returns 1,390 pinned BFCL rows and draws 144, so a candidate-scope record
+        # would read ~10x the payload. This fixture's pool is 3x its draw, so the same bug is
+        # visible here: the recorded counts must be the frozen payloads' counts.
+        raw = _pool_raw(per_category=3)
+        value, items = _freeze(raw, SMALL_COUNTS)
+        frozen = [item for item in items if item["id"].startswith("bfcl:")]
+        self.assertEqual(len(frozen), 7)  # one AST item per category plus one irrelevance item
+        self.assertEqual(sum(len(rows) for rows in raw["bfcl"].values()), 21)  # the pool is 3x
+        record = value["selection"]["bfcl_schema_translation"]
+        # every frozen item's parameters root was a "dict", so the payload says "object" 7 times and
+        # the record must agree with the payload rather than with the 21-row pool
+        frozen_dicts = sum(
+            1 for item in frozen
+            if item["payload"]["function"][0]["parameters"]["type"] == "object")
+        self.assertEqual(frozen_dicts, len(frozen))
+        self.assertEqual(record["mapped"]["dict"], frozen_dicts)
+        self.assertEqual(record["mapped"]["dict"], 7)
+        self.assertEqual(record["mapped"]["String"], 14)
+        self.assertEqual(record["dropped"]["anything_at_all"], 7)
+
+    def test_the_payload_hash_is_the_translated_payloads_hash(self):
+        # payload_sha256 is computed from the same dict the items file writes, so it must move when
+        # the translator's output for an item moves: a digest/payload divergence cannot slip back in
+        baseline, _ = _freeze()
+        baseline_hashes = {record["id"]: record["payload_sha256"]
+                           for record in baseline["items"]}
+        real = fetch.translate_bfcl_functions
+
+        def tampered(functions, mapped, dropped):
+            translated = real(functions, mapped, dropped)
+            for function in translated:
+                if function.get("name") == "f_simple_0":
+                    function["description"] = "tampered"
+            return translated
+
+        with mock.patch.object(fetch, "translate_bfcl_functions", tampered):
+            changed, _ = _freeze()
+        changed_hashes = {record["id"]: record["payload_sha256"]
+                          for record in changed["items"]}
+        self.assertNotEqual(baseline_hashes["bfcl:simple_0"], changed_hashes["bfcl:simple_0"])
+        for item_id, digest in baseline_hashes.items():
+            if item_id != "bfcl:simple_0":
+                self.assertEqual(digest, changed_hashes[item_id], item_id)
+
 
     def test_no_frozen_bfcl_item_carries_a_non_json_schema_type(self):
         _, items = _freeze()

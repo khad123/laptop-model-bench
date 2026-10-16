@@ -465,6 +465,7 @@ def run_sweep(
                 f"under a different file's digest"
             )
             blocks.append(_block(model, FILE_CHANGED_STATUS, error=message, run_id=run_id,
+                                 available_ram_pre_gib=available,
                                  model_sha256_recorded=previous, model_sha256_on_disk=digest))
             progress(f"[{model.name}] {message}")
             _write_run_json(run_json_path, run_id, suite_digest, comparable_group,
@@ -488,10 +489,11 @@ def run_sweep(
             raise
         except OSError as exc:
             block = _block(model, "failed", error=f"filesystem error for {model.name}: {exc}",
-                           run_id=run_id)
+                           run_id=run_id, available_ram_pre_gib=available)
             progress(f"[{model.name}] filesystem error: {exc}")
         except Exception as exc:
-            block = _block(model, "failed", error=str(exc), run_id=run_id)
+            block = _block(model, "failed", error=str(exc), run_id=run_id,
+                           available_ram_pre_gib=available)
             progress(f"[{model.name}] model failed: {exc}")
         else:
             try:
@@ -505,12 +507,12 @@ def run_sweep(
             except Exception as exc:
                 # an engine-raised failure -- a ValueError from a corrupt checkpoint included --
                 # fails *this model* loudly and the sweep continues (exit 1, never 2)
-                block = _block(model, "failed", error=str(exc), run_id=run_id)
+                block = _block(model, "failed", error=str(exc), run_id=run_id,
+                               available_ram_pre_gib=available)
                 progress(f"[{model.name}] model failed: {exc}")
         block = dict(block)
         block.setdefault("model_file", model.name)
         block["model_key"] = model_key
-        block["available_ram_pre_gib"] = available
         blocks.append(block)
         _write_run_json(run_json_path, run_id, suite_digest, comparable_group,
                         settings_fingerprint, entries, refusals, readings,
