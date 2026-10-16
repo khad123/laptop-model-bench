@@ -20,8 +20,10 @@ On download it writes ``tasks/capability-suite-v1/{manifest.json,items.jsonl,sou
 **MMLU-Pro is fetched as rows through the datasets-server JSON API**, 100 rows per request, never as
 parquet: stdlib ``json`` cannot read parquet and this project allows no third-party reader in
 ``scripts/``. The endpoint honours ``revision=`` (so the fetch is pinnable) and rate-limits a burst
-at 121 requests — measured on this machine — so the transport backs off on HTTP 429 and refuses
-rather than writing a partial freeze.
+at 121 requests — measured on this machine — so the transport pauses ``MMLU_PAGE_DELAY_SECONDS``
+between page requests, retries HTTP 429/5xx and transient transport errors on a capped exponential
+backoff (``RETRY_ATTEMPTS`` attempts, at most ``RETRY_MAX_SECONDS`` apart), and refuses rather than
+writing a partial freeze.
 
 Every refusal has its own message (R49): a missing source, a hash mismatch and a short read are
 three different causes and never share one string. Missing data is never coerced to a count or an
@@ -47,7 +49,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from capability_suite import data as suite_data
@@ -69,12 +71,19 @@ from standard100.data import canonical_json
 MIN_FREE_GIB = 2.0
 #: A descriptive agent, so Hugging Face can see who is asking rather than blocking an anonymous bot.
 USER_AGENT = "laptop-model-bench/1.0 capability-suite-fetch (stdlib urllib)"
-#: The measured 429 burst: retry with exponential backoff, then refuse rather than freeze partially.
-RETRY_ATTEMPTS = 4
+#: The measured 429 burst: retry with capped exponential backoff, then refuse rather than freeze
+#: partially. Eight attempts survive the alternating 429/502/503 outage the rows endpoint showed
+#: (R76).
+RETRY_ATTEMPTS = 8
 RETRY_BASE_SECONDS = 2.0
+#: The backoff ceiling (R76): a long outage must not produce an absurd wait.
+RETRY_MAX_SECONDS = 60.0
 REQUEST_TIMEOUT_SECONDS = 60
 #: The served page size (§9.1), matching ``num_rows_per_page`` on the rows endpoint.
 MMLU_PRO_PAGE = 100
+#: The polite pause between MMLU-Pro page requests (R76): a burst of 121 paged requests returns
+#: HTTP 429, so paging waits this long between pages -- never before the first or after the last.
+MMLU_PAGE_DELAY_SECONDS = 1.0
 
 IFEVAL_REPO = "google/IFEval"
 IFEVAL_REVISION = "966cd89545d6b6acfd7638bc708b98261ca58e84"
@@ -173,6 +182,7 @@ __all__ = [
     "IFEVAL_REVISION",
     "IFEval_URL",
     "MIN_FREE_GIB",
+    "MMLU_PAGE_DELAY_SECONDS",
     "MMLU_PRO_INFO_URL",
     "MMLU_PRO_PAGE",
     "MMLU_PRO_REVISION",
@@ -181,6 +191,7 @@ __all__ = [
     "MMLU_PRO_SOURCE_KEY",
     "RETRY_ATTEMPTS",
     "RETRY_BASE_SECONDS",
+    "RETRY_MAX_SECONDS",
     "USER_AGENT",
     "build_plan",
     "check_disk",
@@ -248,13 +259,18 @@ def _resolve(opener: Opener | None) -> Opener:
 
 
 def _fetch(url: str, opener: Opener) -> bytes:
-    """Return ``url``'s body, backing off on HTTP 429 and 5xx and refusing after ``RETRY_ATTEMPTS``.
+    """Return ``url``'s body, backing off on HTTP 429/5xx and transient transport errors.
 
     A partial freeze is worse than a refusal, so the last failure raises rather than returning a
-    short body. Only a rate limit or a server error is retried: a 4xx that is not a 429 is the
-    server saying the request is wrong, and repeating it would only waste the rate limit.
+    short body. A rate limit or a server error is retried on the same capped schedule as a dropped
+    connection (``URLError``, a socket timeout): the rows endpoint's outage alternates HTTP statuses
+    and transport errors, so both must be survived. A 4xx that is not a 429 is *not* retried -- the
+    server is saying the request is wrong and repeating it would only waste the rate limit. When the
+    attempts are exhausted the refusal names the last cause: the status for an HTTP failure, the
+    error itself for a transport one.
     """
     last_status: Any = None
+    last_error: Exception | None = None
     for attempt in range(RETRY_ATTEMPTS):
         try:
             return opener(url)
@@ -262,8 +278,16 @@ def _fetch(url: str, opener: Opener) -> bytes:
             if error.code != 429 and error.code < 500:
                 raise
             last_status = error.code
-            if attempt + 1 < RETRY_ATTEMPTS:
-                time.sleep(RETRY_BASE_SECONDS * 2 ** attempt)
+            last_error = None
+        except (URLError, TimeoutError) as error:
+            last_status = None
+            last_error = error
+        if attempt + 1 < RETRY_ATTEMPTS:
+            time.sleep(min(RETRY_BASE_SECONDS * 2 ** attempt, RETRY_MAX_SECONDS))
+    if last_error is not None:
+        raise RuntimeError(
+            f"Refusing the fetch: {url} failed with {last_error!r} on all {RETRY_ATTEMPTS} attempts"
+        )
     raise RuntimeError(
         f"Refusing the fetch: {url} answered HTTP {last_status} on all {RETRY_ATTEMPTS} attempts"
     )
@@ -310,7 +334,8 @@ def _rows_url(revision: str, offset: int) -> str:
 
 
 def fetch_rows(
-    revision: str, *, opener: Opener | None = None, expected_rows: int = MMLU_PRO_ROW_COUNT
+    revision: str, *, opener: Opener | None = None, expected_rows: int = MMLU_PRO_ROW_COUNT,
+    page_delay: float | None = None,
 ) -> list[dict[str, Any]]:
     """Return every MMLU-Pro test row, paged through the datasets-server JSON API.
 
@@ -320,7 +345,13 @@ def fetch_rows(
     page that reports another running total or is short or long refuses: a freeze built on a
     partial page is not the frozen item set. ``expected_rows`` exists only so a fixture can drive a
     small row set; ``main`` never passes it, so a production fetch always enforces the pin.
+
+    ``page_delay`` is the polite pause between page requests (R76), defaulting to
+    :data:`MMLU_PAGE_DELAY_SECONDS` read at call time; it is slept only *between* pages, never before
+    the first or after the last, so a single-page fetch (and ``fetch_ifeval`` / ``fetch_bfcl``, which
+    page not at all) waits not at all. It is a parameter so a test can drive paging without waiting.
     """
+    delay = MMLU_PAGE_DELAY_SECONDS if page_delay is None else page_delay
     info = fetch_json(_info_url(revision), opener=opener)
     dataset = info.get("dataset_info") if isinstance(info, dict) else None
     default = dataset.get("default") if isinstance(dataset, dict) else None
@@ -344,8 +375,12 @@ def fetch_rows(
 
     rows: list[dict[str, Any]] = []
     offset = 0
+    pages = 0
     while len(rows) < total:
+        if pages > 0:
+            time.sleep(delay)
         page = fetch_json(_rows_url(revision, offset), opener=opener)
+        pages += 1
         if not isinstance(page, dict):
             raise ValueError(f"MMLU-Pro page at offset {offset} is not a JSON object")
         if page.get("num_rows_total") != total:

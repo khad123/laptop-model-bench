@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import fetch_capability_suite_data as fetch
@@ -326,7 +326,8 @@ class TransportTests(unittest.TestCase):
 
     def test_the_rows_transport_pages_until_num_rows_total(self):
         opener = _mmlu_opener(total=fetch.MMLU_PRO_ROW_COUNT, revision=fetch.MMLU_PRO_REVISION)
-        rows = fetch.fetch_rows(fetch.MMLU_PRO_REVISION, opener=opener)
+        with mock.patch("time.sleep"):
+            rows = fetch.fetch_rows(fetch.MMLU_PRO_REVISION, opener=opener)
         self.assertEqual(len(rows), fetch.MMLU_PRO_ROW_COUNT)
 
     def test_the_rows_transport_refuses_a_served_total_that_is_not_the_pinned_one(self):
@@ -393,6 +394,136 @@ class TransportTests(unittest.TestCase):
                 fetch.fetch_bfcl(opener=opener)
         self.assertIn("BFCL_v3_multiple.json", str(context.exception))
         self.assertIn("line 1", str(context.exception))
+
+
+class RetryPatienceTests(unittest.TestCase):
+    """R76: patient paging, capped backoff and transient-transport retries that never sleep for real."""
+
+    def test_the_patience_defaults_are_pinned(self):
+        self.assertEqual(fetch.RETRY_ATTEMPTS, 8)
+        self.assertEqual(fetch.RETRY_MAX_SECONDS, 60.0)
+        self.assertEqual(fetch.MMLU_PAGE_DELAY_SECONDS, 1.0)
+
+    def test_a_rows_page_that_503s_twice_then_succeeds_returns_all_rows(self):
+        total = 3
+        opener = _mmlu_opener(total=total, revision="rev")
+        rows_url = fetch.MMLU_PRO_ROWS_URL.replace(fetch.MMLU_PRO_REVISION, "rev")
+        first_page = f"{rows_url}&offset=0&length={fetch.MMLU_PRO_PAGE}"
+        opener.errors[first_page] = [HTTPError(first_page, 503, "Service Unavailable", {}, None)] * 2
+        with mock.patch("time.sleep"):
+            rows = fetch.fetch_rows("rev", opener=opener, expected_rows=total)
+        self.assertEqual(len(rows), total)
+        self.assertEqual(opener.calls.count(first_page), 3)
+
+    def test_a_persistent_5xx_refuses_naming_the_status_and_the_attempt_count(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        opener.errors[url] = [
+            HTTPError(url, 503, "Service Unavailable", {}, None)
+        ] * fetch.RETRY_ATTEMPTS
+        with mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as context:
+                fetch.fetch_json(url, opener=opener)
+        message = str(context.exception)
+        self.assertEqual(len(opener.calls), fetch.RETRY_ATTEMPTS)
+        self.assertIn("503", message)
+        self.assertIn(url, message)
+        self.assertIn(str(fetch.RETRY_ATTEMPTS), message)
+        self.assertIn("attempt", message)
+
+    def test_the_backoff_is_capped_at_retry_max_seconds(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        opener.errors[url] = [
+            HTTPError(url, 429, "Too Many Requests", {}, None)
+        ] * fetch.RETRY_ATTEMPTS
+        with mock.patch("time.sleep") as sleep:
+            with self.assertRaises(RuntimeError):
+                fetch.fetch_json(url, opener=opener)
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(delays), fetch.RETRY_ATTEMPTS - 1)
+        self.assertTrue(all(delay <= fetch.RETRY_MAX_SECONDS for delay in delays))
+        self.assertEqual(delays[-1], fetch.RETRY_MAX_SECONDS)
+
+    def test_a_transport_error_is_retried_and_the_retry_succeeds(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b'{"ok": true}'})
+        opener.errors[url] = [URLError("connection reset by peer")]
+        with mock.patch("time.sleep") as sleep:
+            self.assertEqual(fetch.fetch_json(url, opener=opener), {"ok": True})
+        self.assertEqual(len(opener.calls), 2)
+        sleep.assert_called_once()
+
+    def test_a_persistent_transport_error_refuses_naming_the_error(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        opener.errors[url] = [URLError("connection reset by peer")] * fetch.RETRY_ATTEMPTS
+        with mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as context:
+                fetch.fetch_json(url, opener=opener)
+        message = str(context.exception)
+        self.assertEqual(len(opener.calls), fetch.RETRY_ATTEMPTS)
+        self.assertIn("connection reset by peer", message)
+        self.assertIn(url, message)
+        self.assertIn(str(fetch.RETRY_ATTEMPTS), message)
+
+    def test_a_socket_timeout_is_retried_and_refuses_naming_the_timeout(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        # ``socket.timeout`` is ``TimeoutError`` on Python 3.10+.
+        opener.errors[url] = [TimeoutError("timed out")] * fetch.RETRY_ATTEMPTS
+        with mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as context:
+                fetch.fetch_json(url, opener=opener)
+        message = str(context.exception)
+        self.assertEqual(len(opener.calls), fetch.RETRY_ATTEMPTS)
+        self.assertIn("timed out", message)
+        self.assertIn(url, message)
+
+    def test_the_inter_page_delay_is_applied_once_between_each_pair_of_pages(self):
+        total = 250  # 3 pages -> 2 inter-page delays
+        opener = _mmlu_opener(total=total, revision="rev")
+        with mock.patch("time.sleep") as sleep:
+            rows = fetch.fetch_rows("rev", opener=opener, expected_rows=total)
+        self.assertEqual(len(rows), total)
+        pages = -(-total // fetch.MMLU_PRO_PAGE)
+        self.assertEqual(sleep.call_count, pages - 1)
+        sleep.assert_has_calls([mock.call(fetch.MMLU_PAGE_DELAY_SECONDS)] * (pages - 1))
+
+    def test_the_page_delay_is_injectable_so_a_test_never_waits(self):
+        total = 250
+        opener = _mmlu_opener(total=total, revision="rev")
+        with mock.patch("time.sleep") as sleep:
+            fetch.fetch_rows("rev", opener=opener, expected_rows=total, page_delay=0.0)
+        self.assertEqual(sleep.call_count, 2)
+        sleep.assert_has_calls([mock.call(0.0), mock.call(0.0)])
+
+    def test_a_single_page_transport_applies_no_page_delay(self):
+        opener = _mmlu_opener(total=3, revision="rev")
+        with mock.patch("time.sleep") as sleep:
+            fetch.fetch_rows("rev", opener=opener, expected_rows=3)
+        self.assertEqual(len(opener.calls), 2)  # one info request and one rows page
+        sleep.assert_not_called()
+
+    def test_ifeval_and_bfcl_transports_apply_no_page_delay(self):
+        records = [dict(record) for record in IFEVAL_RECORDS]
+        routes = {fetch.IFEval_URL: _jsonl(records)}
+        for category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE):
+            routes[f"{fetch.BFCL_URL}BFCL_v3_{category}.json"] = _jsonl(
+                [_bfcl_record(category, 0)])
+        for category in BFCL_SMALL_CATEGORIES:
+            routes[f"{fetch.BFCL_URL}possible_answer/BFCL_v3_{category}.json"] = _jsonl(
+                [_bfcl_answer(category, 0)])
+        with mock.patch.object(fetch, "IFEVAL_PROMPT_COUNT", len(records)), \
+                mock.patch.object(fetch, "BFCL_CATEGORY_COUNTS",
+                                  {category: 1 for category in
+                                   (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE)}), \
+                mock.patch.object(fetch, "BFCL_POSSIBLE_ANSWER_COUNTS",
+                                  {category: 1 for category in BFCL_SMALL_CATEGORIES}), \
+                mock.patch("time.sleep") as sleep:
+            fetch.fetch_ifeval(opener=StubOpener(routes))
+            fetch.fetch_bfcl(opener=StubOpener(routes))
+        sleep.assert_not_called()
 
 
 def _mmlu_opener(total, announced=None, row_field="answer_index", drop=False, short_page=False,
@@ -776,6 +907,8 @@ class FrozenTreeTests(unittest.TestCase):
                 mock.patch.object(fetch, "discover_model_names", return_value=models), \
                 mock.patch.object(fetch, "check_disk", return_value=None), \
                 mock.patch.object(fetch, "TASKS_DIR", tasks_dir), \
+                mock.patch.object(fetch, "MMLU_PAGE_DELAY_SECONDS", 0.0), \
+                mock.patch("time.sleep"), \
                 mock.patch("builtins.input", return_value="y"), \
                 mock.patch("sys.stdout", io.StringIO()):
             self.assertEqual(fetch.main(["--download"]), 0)
