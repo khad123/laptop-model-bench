@@ -1098,5 +1098,77 @@ class DryRunIdentityTests(RunnerTestCase):
         self.assertIn(f"run_id: {first['run_id']}", text)
 
 
+class _ArtifactWritingEngine(_FakeEngine):
+    """A fake engine that leaves the artifacts the pilot report reads behind."""
+
+    def __call__(self, model, tasks, run_dir, settings, key, run_id, *,
+                 consecutive_failure_limit, progress=print):
+        block = super().__call__(model, tasks, run_dir, settings, key, run_id,
+                                 consecutive_failure_limit=consecutive_failure_limit,
+                                 progress=progress)
+        directory = Path(run_dir)
+        (directory / "model.json").write_text(
+            json.dumps({"model_file": Path(model).name}), encoding="utf-8")
+        with (directory / "items.jsonl").open("w", encoding="utf-8") as stream:
+            for task in tasks:
+                stream.write(json.dumps({
+                    "task_id": task["id"], "suite": task["suite"], "status": "generated",
+                    "prompt_tokens": 100, "completion_tokens": 200,
+                    "prompt_tokens_per_second": 50.0,
+                    "generation_tokens_per_second": 10.0,
+                    "correct": True if task["suite"] == "mmlu_pro" else None,
+                    "failure_type": None if task["suite"] == "mmlu_pro" else "awaiting_scorer",
+                }) + "\n")
+        return block
+
+
+class PilotReportWiringTests(RunnerTestCase):
+    """The ``--pilot-report`` flag writes the report beside the protocol manifest (Task 8)."""
+
+    def _pilot_main(self, engine_fake=None):
+        counts = {"ifeval": 2, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1}
+        patches = self._base_patches(engine_fake or _ArtifactWritingEngine(),
+                                     [_meminfo(8.0)] * 2)
+        patches.append(mock.patch.object(
+            runner, "discover_models", mock.Mock(return_value=tuple(self.model_paths[:1]))))
+        self._apply(patches)
+        arguments = ["--models", self.model_paths[0].name,
+                     "--results-root", str(self.results_root),
+                     "--ifeval-items", "2", "--mmlu-pro-items", "1", "--bfcl-items", "1",
+                     "--bfcl-irrelevance-items", "1", "--pilot-report"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = runner.main(arguments)
+        return code, out.getvalue(), counts
+
+    def test_the_pilot_report_is_written_beside_the_protocol_manifest(self):
+        code, text, _ = self._pilot_main()
+        self.assertEqual(code, 0, text)
+        protocol = self._protocol()
+        pilot_path = protocol / "pilot.json"
+        self.assertTrue(pilot_path.is_file())
+        document = json.loads(pilot_path.read_text(encoding="utf-8"))
+        run_id = document["runs"][0]["run_id"]
+        artifact = (protocol / identity.RUNS_DIR / run_id
+                    / external.model_id(self.model_paths[0]) / "items.jsonl")
+        self.assertTrue(artifact.is_file())
+        self.assertEqual(document["runs"][0]["models"][0]["model_file"],
+                         self.model_paths[0].name)
+
+    def test_without_the_flag_no_pilot_report_is_written(self):
+        counts = {"ifeval": 2, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1}
+        patches = self._base_patches(_ArtifactWritingEngine(), [_meminfo(8.0)] * 2)
+        patches.append(mock.patch.object(
+            runner, "discover_models", mock.Mock(return_value=tuple(self.model_paths[:1]))))
+        self._apply(patches)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = runner.main(["--models", self.model_paths[0].name,
+                                "--results-root", str(self.results_root),
+                                "--ifeval-items", "2", "--mmlu-pro-items", "1",
+                                "--bfcl-items", "1", "--bfcl-irrelevance-items", "1"])
+        self.assertEqual(code, 0)
+        self.assertFalse((self._protocol() / "pilot.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

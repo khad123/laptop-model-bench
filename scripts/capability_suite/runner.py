@@ -620,6 +620,14 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     result = run_sweep(models, frozen, settings, counts, results_root, resume=args.resume,
                        progress=print, threshold=args.available_min_gib)
+    if args.pilot_report:
+        # the report is built from the run the sweep just wrote, and lands beside the protocol
+        # manifest; ``run_sweep``'s signature is untouched -- the pilot is not a special case
+        run_dir = protocol / identity.RUNS_DIR / result["run_id"]
+        report.write_pilot_report(
+            protocol / "pilot.json",
+            report.build_pilot_report(run_dir, frozen, counts, results_root),
+        )
     return 1 if _sweep_failed(result) else 0
 
 

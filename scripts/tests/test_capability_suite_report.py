@@ -18,11 +18,18 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 import external_benchmark_runner as external
-from capability_suite import manifest, report
+from capability_suite import manifest, report, runner
 from standard100.data import canonical_json
 
 IFEVAL_TYPE = "length_constraints:number_words"
 MMLU_DISCIPLINE = "psychology"
+
+PILOT_RUN_ID = "pilot-run-0001"
+PILOT_MODELS = (
+    ("minicpm5-1b", "MiniCPM5-1B-Q4_K_M.gguf"),
+    ("nanbeige4-2-3b", "Nanbeige4.2-3B-Q4_K_M.gguf"),
+)
+ORPHAN_MODEL = ("orphan", "Orphan-Q4_K_M.gguf")
 
 
 def _sha256(payload) -> str:
@@ -434,6 +441,207 @@ class ProjectionTests(unittest.TestCase):
         estimated = [entry for entry in projected["models"] if entry["estimated"]]
         self.assertEqual(estimated, [])
         self.assertIsNone(projected["total_seconds"])
+
+
+def _pilot_record(suite, task_id, **fields) -> dict:
+    """Return one engine-shaped item record with every unmeasured field explicitly ``None``."""
+    record = {
+        "task_id": task_id,
+        "suite": suite,
+        "status": "generated",
+        "correct": None,
+        "failure_type": None,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "elapsed_seconds": None,
+        "prompt_tokens_per_second": None,
+        "generation_tokens_per_second": None,
+    }
+    record.update(fields)
+    return record
+
+
+def _pilot_records(**offsets) -> list[dict]:
+    """Return one ifeval, one scored mmlu_pro and one unscored bfcl record."""
+    prompt = 100 + offsets.get("prompt", 0)
+    return [
+        _pilot_record("ifeval", "ifeval-1", prompt_tokens=prompt, completion_tokens=200,
+                      elapsed_seconds=2.0, prompt_tokens_per_second=50.0,
+                      generation_tokens_per_second=10.0),
+        _pilot_record("mmlu_pro", "mmlu_pro-1", correct=True, prompt_tokens=200,
+                      completion_tokens=40, elapsed_seconds=1.0,
+                      prompt_tokens_per_second=50.0, generation_tokens_per_second=10.0),
+        _pilot_record("bfcl", "bfcl-simple-0", failure_type="awaiting_scorer",
+                      prompt_tokens=150, completion_tokens=60, elapsed_seconds=1.5,
+                      prompt_tokens_per_second=50.0, generation_tokens_per_second=10.0),
+    ]
+
+
+def _write_pilot_run(run_dir: Path, run_id: str, models) -> None:
+    """Write a run directory in the shape the runner and engine leave behind."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(
+        json.dumps({"run_id": run_id, "status": "completed"}), encoding="utf-8")
+    for model_key, model_file, records in models:
+        directory = run_dir / model_key
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "model.json").write_text(json.dumps({"model_file": model_file}),
+                                              encoding="utf-8")
+        with (directory / "items.jsonl").open("w", encoding="utf-8") as stream:
+            for record in records:
+                stream.write(json.dumps(record) + "\n")
+
+
+class PilotReportTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.results_root = self.root / "results"
+        self.run_dir = (self.results_root / manifest.PROTOCOL_VERSION / "runs" / PILOT_RUN_ID)
+        _write_pilot_run(self.run_dir, PILOT_RUN_ID, [
+            (model_key, model_file, _pilot_records(prompt=index))
+            for index, (model_key, model_file) in enumerate(PILOT_MODELS)
+        ] + [(ORPHAN_MODEL[0], ORPHAN_MODEL[1], _pilot_records(prompt=50))])
+        self._write_clean_baseline()
+        self.manifest_payload = _manifest()
+        self.counts = {"ifeval": 1, "mmlu_pro": 1, "bfcl": 6, "bfcl_irrelevance": 1}
+
+    def _write_clean_baseline(self):
+        """Record a frozen-profile decode rate for the two models the pilot estimates."""
+        directory = self.results_root / "clean-baseline-20261015"
+        directory.mkdir(parents=True)
+        payload = {"protocol": "clean-baseline", "runs": [
+            {"model_file": file, "threads": 4, "status": "ok",
+             "decode_tokens_per_second": rate}
+            for file, rate in zip((name for _, name in PILOT_MODELS), (17.27, 3.33))
+        ]}
+        (directory / "measurements.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _build(self, run_dir=None):
+        return report.build_pilot_report(run_dir or self.run_dir, self.manifest_payload,
+                                         self.counts, self.root)
+
+    def test_the_pilot_report_carries_the_measured_costs_for_every_piloted_model(self):
+        payload = self._build()
+        for model in payload["models"]:
+            self.assertIn("ifeval", model["suite_costs"])
+            self.assertIsNotNone(model["suite_costs"]["ifeval"]["prompt_tokens"])
+
+    def test_the_pilot_report_carries_a_real_mmlu_pro_capability_number(self):
+        # the revision note's point: the pilot returns a capability number, not only cost
+        payload = self._build()
+        capability = payload["capability"]["mmlu_pro"]
+        self.assertIsNotNone(capability["n"])
+        self.assertIn("chance_corrected", capability)
+        self.assertIn("extraction_failures", capability)
+
+    def test_the_pilot_answer_records_a_capability_number_per_model_too(self):
+        payload = self._build()
+        for model in payload["models"]:
+            self.assertIsNotNone(model["capability"]["n"])
+            self.assertIn("unscored", model["capability"])
+
+    def test_the_pilot_report_carries_the_projected_sweep_for_the_candidate_counts(self):
+        payload = self._build()
+        self.assertIn("projected", payload)
+        self.assertIn("proposed_counts", payload)
+        self.assertIn("resolution", payload)
+
+    def test_the_projection_is_the_proposed_rows_projection_not_the_pilots(self):
+        # §9.9: the projection the owner reads is the sweep at the counts about to be frozen,
+        # while ``candidate_counts`` records the smaller counts the pilot actually ran
+        payload = self._build()
+        proposed = self.manifest_payload["suite_counts"]
+        self.assertEqual(payload["candidate_counts"], {name: self.counts[name]
+                                                       for name in sorted(self.counts)})
+        self.assertEqual(payload["proposed_counts"], {name: proposed[name]
+                                                      for name in sorted(proposed)})
+        self.assertNotEqual(payload["candidate_counts"], payload["proposed_counts"])
+        self.assertEqual(payload["projected"]["counts"], payload["proposed_counts"])
+        self.assertEqual(payload["resolution"], report.resolution_table(payload["proposed_counts"]))
+
+    def test_the_pilot_report_names_the_models_it_could_not_estimate(self):
+        payload = self._build()
+        self.assertIn(ORPHAN_MODEL[1], payload["unestimated"])
+        self.assertEqual(payload["unestimated"], payload["projected"]["unestimated"])
+        for name in (name for _, name in PILOT_MODELS):
+            self.assertNotIn(name, payload["unestimated"])
+
+    def test_the_pilot_report_cites_the_artifacts_it_read(self):
+        payload = self._build()
+        by_path = {entry["path"]: entry for entry in payload["source_artifacts"]}
+        for model_key, _ in PILOT_MODELS:
+            path = str(self.run_dir / model_key / "items.jsonl")
+            self.assertIn(path, by_path)
+            self.assertIsNotNone(by_path[path]["mtime"])
+            self.assertEqual(by_path[path]["sha256"],
+                             external.sha256_file(Path(path)))
+
+    def test_the_pilot_report_is_byte_identical_across_two_writes_of_the_same_inputs(self):
+        # no wall-clock; the only timestamps are the mtimes of the artifacts it cites
+        first = self.root / "first.json"
+        second = self.root / "second.json"
+        report.write_pilot_report(first, self._build())
+        report.write_pilot_report(second, self._build())
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_the_pilot_report_lands_beside_the_protocol_manifest(self):
+        # results/capability-suite-20261016/pilot.json
+        protocol = runner.protocol_dir(self.results_root)
+        report.write_pilot_report(protocol / "pilot.json", self._build())
+        self.assertTrue((protocol / "pilot.json").is_file())
+        self.assertEqual((protocol / "pilot.json").parent, (protocol / "manifest.json").parent)
+        document = json.loads((protocol / "pilot.json").read_text(encoding="utf-8"))
+        self.assertEqual([entry["run_id"] for entry in document["runs"]], [PILOT_RUN_ID])
+
+    def test_a_second_pilot_run_merges_by_run_id_rather_than_replacing(self):
+        # R50's rule, applied to the pilot report
+        runs = self.results_root / manifest.PROTOCOL_VERSION / "runs"
+        second_run = runs / "pilot-run-0002"
+        _write_pilot_run(second_run, "pilot-run-0002",
+                         [(ORPHAN_MODEL[0], ORPHAN_MODEL[1], _pilot_records())])
+        path = self.root / "pilot.json"
+        report.write_pilot_report(path, self._build())
+        report.write_pilot_report(path, self._build(second_run))
+        document = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([entry["run_id"] for entry in document["runs"]],
+                         ["pilot-run-0001", "pilot-run-0002"])
+        # rewriting the first run replaces its own entry rather than duplicating it
+        report.write_pilot_report(path, self._build())
+        document = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([entry["run_id"] for entry in document["runs"]],
+                         ["pilot-run-0001", "pilot-run-0002"])
+
+
+class NotASpecialCaseTests(unittest.TestCase):
+    def test_the_pilot_is_the_same_code_path_with_smaller_counts(self):
+        import inspect
+        self.assertNotIn("pilot", inspect.signature(runner.run_sweep).parameters)
+
+    def test_the_pilot_counts_produce_their_own_suite_digest(self):
+        m = _manifest()
+        pilot_counts = {"ifeval": 1, "mmlu_pro": 1, "bfcl": 6, "bfcl_irrelevance": 1}
+        default_counts = {"ifeval": 3, "mmlu_pro": 2, "bfcl": 6, "bfcl_irrelevance": 1}
+        self.assertNotEqual(manifest.suite_digest(manifest.effective_manifest(m, pilot_counts)),
+                            manifest.suite_digest(manifest.effective_manifest(m, default_counts)))
+
+    def test_the_pilot_run_writes_a_real_artifact_under_its_own_run_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            run_id = "pilot-run-0001"
+            run_dir = root / "results" / manifest.PROTOCOL_VERSION / "runs" / run_id
+            _write_pilot_run(run_dir, run_id, [
+                ("minicpm5-1b", PILOT_MODELS[0][1], _pilot_records())])
+            artifact = run_dir / "minicpm5-1b" / "items.jsonl"
+            self.assertTrue(artifact.is_file())
+            payload = report.build_pilot_report(run_dir, _manifest(),
+                                                {"ifeval": 1, "mmlu_pro": 1, "bfcl": 6,
+                                                 "bfcl_irrelevance": 1}, root)
+            self.assertEqual(payload["run_id"], run_id)
+            self.assertEqual(payload["models"][0]["model_key"], "minicpm5-1b")
+            self.assertIn(str(artifact),
+                          [entry["path"] for entry in payload["source_artifacts"]])
 
 
 if __name__ == "__main__":

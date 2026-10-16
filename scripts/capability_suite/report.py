@@ -31,9 +31,17 @@ payload as :data:`PREFILL_BASIS`. A model with no recorded rate contributes no e
 listed in ``unestimated`` by name and counted, never interpolated and never dropped. The payload
 reports a range (``seconds_min``/``seconds_max``) and the total rather than one number.
 
+**The pilot report composes the three** (:func:`build_pilot_report`). Task 8 appends it: it reads
+the pilot run's per-item records, reports the measured per-suite costs and -- the revision note's
+whole point -- the pilot's **real MMLU-Pro capability number** through
+:func:`capability_suite.scoring.mmlu_pro_summary`, then composes the projection at the counts the
+manifest proposes to freeze and the resolution those counts buy, so the owner's §15-Q1 choice is
+made with both numbers visible. :func:`write_pilot_report` merges by ``run_id`` (R50: a second pilot
+run merges, never replaces) and writes atomically.
+
 Nothing here reads the clock. Every collection is sorted, so no iteration order reaches a rendered
-value. Task 8 appends the pilot report; the plan, the resolution and the projection are this
-module's, and nothing here knows the pilot exists.
+value; the pilot report's only time-like values are the ``mtime``\\ s of the artifacts it cites, so
+two runs on the same inputs produce byte-identical output.
 """
 
 from __future__ import annotations
@@ -44,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 import external_benchmark_runner as external
-from capability_suite import manifest
+from capability_suite import checkpoint, manifest, scoring
 
 #: The clean baseline directory and file that R48 prefers, relative to the results root.
 CLEAN_BASELINE_DIR = "clean-baseline-20261015"
@@ -74,12 +82,14 @@ __all__ = [
     "MIN_LEGACY_RATES",
     "PREFILL_BASIS",
     "STANDARD_100_DIR",
+    "build_pilot_report",
     "legacy_decode_rates",
     "per_suite_counts",
     "plan_lines",
     "project_sweep",
     "resolution_table",
     "suite_item_costs",
+    "write_pilot_report",
 ]
 
 
@@ -450,3 +460,142 @@ def _load_json(path: Path) -> dict[str, Any]:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def build_pilot_report(
+    run_dir: Path,
+    manifest_payload: dict[str, Any],
+    counts: dict[str, int],
+    root: Path,
+) -> dict[str, Any]:
+    """Return the pilot's report: the measured costs, the real capability number and the projection.
+
+    ``run_dir`` is the pilot run's directory (``runs/<run_id>``); every ``<model_key>/items.jsonl``
+    under it is read with :func:`capability_suite.checkpoint.load_jsonl`. ``counts`` are the counts
+    the pilot actually ran (recorded as ``candidate_counts``); ``manifest_payload``'s
+    ``suite_counts`` are the counts the manifest proposes to freeze, and the projection and the
+    resolution are computed at **those** counts, because §9.9 asks for the projected sweep time of
+    the row §15-Q1 chooses -- the owner then sees the cost and the resolution together.
+
+    ``capability`` is §10.2's number, per model and pooled, through
+    :func:`capability_suite.scoring.mmlu_pro_summary`; an absent measurement stays ``None``. A model
+    the projection cannot estimate is named in ``unestimated``, never interpolated and never
+    dropped. No wall-clock is recorded, so two runs on the same inputs produce the same payload.
+    """
+    run_dir = Path(run_dir)
+    models: list[dict[str, Any]] = []
+    records_by_model: list[list[dict[str, Any]]] = []
+    items_by_model: dict[str, list[dict[str, Any]]] = {}
+    cited: list[Path] = []
+
+    for model_dir in _model_directories(run_dir):
+        checkpoint_path = model_dir / checkpoint.CHECKPOINT_NAME
+        identity_path = model_dir / checkpoint.MODEL_JSON_NAME
+        records = checkpoint.load_jsonl(checkpoint_path)
+        model_key = model_dir.name
+        model_file = _load_json(identity_path).get("model_file")
+        if not isinstance(model_file, str) or not model_file:
+            # the model directory's key is the recorded alias, not the file name; a run whose
+            # identity artifact is absent is named by the key rather than by a fabricated file name
+            model_file = model_key
+        models.append({
+            "model_key": model_key,
+            "model_file": model_file,
+            "suite_costs": suite_item_costs(records),
+            "capability": scoring.mmlu_pro_summary(records),
+        })
+        records_by_model.append(records)
+        items_by_model[model_file] = records
+        cited.append(checkpoint_path)
+        if identity_path.is_file():
+            cited.append(identity_path)
+
+    run_json_path = run_dir / checkpoint.RUN_JSON_NAME
+    run_id = _load_json(run_json_path).get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        run_id = run_dir.name
+    if run_json_path.is_file():
+        cited.append(run_json_path)
+
+    all_records = [record for records in records_by_model for record in records]
+    rates = legacy_decode_rates(root)
+    proposed_counts = _sorted_counts(manifest_payload.get("suite_counts"))
+    projected = project_sweep(items_by_model, rates, proposed_counts)
+
+    return {
+        "protocol_version": manifest_payload.get("protocol_version"),
+        "run_id": run_id,
+        "models": models,
+        "suite_costs": suite_item_costs(all_records),
+        "capability": {"mmlu_pro": scoring.mmlu_pro_summary(all_records)},
+        "candidate_counts": _sorted_counts(counts),
+        "proposed_counts": proposed_counts,
+        "projected": projected,
+        "unestimated": list(projected["unestimated"]),
+        "resolution": resolution_table(proposed_counts),
+        "source_artifacts": _source_artifacts(cited, rates),
+    }
+
+
+def write_pilot_report(path: Path, payload: dict[str, Any]) -> None:
+    """Merge one run's report into ``path`` by ``run_id`` and write it atomically.
+
+    R50's rule, applied to the pilot report: a second pilot run must merge rather than replace, so
+    the existing runs are kept and this payload's entry (keyed by its ``run_id``) is added or
+    replaced, sorted by ``run_id``. :func:`capability_suite.checkpoint.write_json` is the tree's one
+    atomic writer.
+    """
+    path = Path(path)
+    recorded = _load_json(path).get("runs")
+    runs = recorded if isinstance(recorded, list) else []
+    merged: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        if isinstance(run, dict) and isinstance(run.get("run_id"), str):
+            merged.setdefault(run["run_id"], run)
+    run_id = payload.get("run_id")
+    if isinstance(run_id, str) and run_id:
+        merged[run_id] = payload
+    checkpoint.write_json(path, {
+        "protocol_version": payload.get("protocol_version"),
+        "runs": [merged[key] for key in sorted(merged)],
+    })
+
+
+def _model_directories(run_dir: Path) -> list[Path]:
+    """Return the run's model directories that carry an ``items.jsonl``, sorted by name."""
+    if not run_dir.is_dir():
+        return []
+    return [path for path in sorted(run_dir.iterdir())
+            if path.is_dir() and (path / checkpoint.CHECKPOINT_NAME).is_file()]
+
+
+def _sorted_counts(value: Any) -> dict[str, int]:
+    """Return ``{name: count}`` for the recorded integer counts, sorted; a non-integer is absent."""
+    if not isinstance(value, dict):
+        return {}
+    return {name: value[name] for name in sorted(value)
+            if isinstance(value[name], int) and not isinstance(value[name], bool)}
+
+
+def _source_artifacts(
+    cited: list[Path], rates: dict[str, tuple[float, str]]
+) -> list[dict[str, Any]]:
+    """Return the cited artifacts with their mtime and SHA-256, sorted by path.
+
+    The evidence the report rests on: the item records it read and the rate artifacts it read them
+    against. An artifact that is not on disk is not cited rather than recorded with a fabricated
+    mtime; the ``mtime``\\ s are the artifacts' own, which is what keeps two runs on the same inputs
+    byte-identical.
+    """
+    paths = {Path(item) for item in cited}
+    paths.update(Path(source) for _, source in rates.values())
+    entries: list[dict[str, Any]] = []
+    for path in sorted(paths, key=lambda item: str(item)):
+        if not path.is_file():
+            continue
+        entries.append({
+            "path": str(path),
+            "mtime": path.stat().st_mtime,
+            "sha256": external.sha256_file(path),
+        })
+    return entries
