@@ -22,6 +22,23 @@ never retried: one failure is one failure.
 
 **Telemetry (§9.7).** :func:`run_one_model` starts the sampler before the first item and reads the
 temperature before the server starts; every absent measurement is ``None``, never ``0``.
+
+**The whole ``failure_type`` vocabulary, in one place (R49: no two states share one label).** Every
+item record carries exactly one of these, and each names a state that no other reason names:
+
+* ``None`` -- ``status: "generated"``, ``correct`` is ``True`` or ``False``: MMLU-Pro scored it and
+  it was right or wrong. (An MMLU-Pro item with no extractable letter is *not* ``None`` -- it is
+  ``"unparseable_answer"`` below.)
+* ``"unparseable_answer"`` -- ``status: "generated"``, ``correct: False``: the scorer extracted no
+  answer (the scorer's own cause, decided in :mod:`capability_suite.scoring`).
+* ``"awaiting_scorer"`` -- ``status: "generated"``, ``correct: None``: IFEval/BFCL, for which no
+  checker exists yet. ``None`` -- never ``False`` and never ``0``.
+* ``"output_token_cap"`` -- ``status: "generated"``, ``correct: False``, ``cap_hit: True``: the
+  generation was truncated at the output cap. A distinct cause from a wrong answer and from a
+  transport failure, so it gets its own label.
+* the transport causes -- ``status: "failed"``, ``correct: False``: :func:`_failure_record` writes
+  ``"generation_error"`` for every exception :func:`run_one_item` catches from the HTTP client. The
+  scorer is never consulted for a failure.
 """
 
 from __future__ import annotations
@@ -45,15 +62,23 @@ TOOL_FALLBACK_VERSION = "tool-fallback-json-v1"
 
 #: The transport failure's label: the runner's, never the scorer's (R49).
 TRANSPORT_FAILURE_TYPE = "generation_error"
-#: A truncated generation's label, distinct from every other cause.
-CAP_HIT_FAILURE_TYPE = "output_token_cap"
+#: A truncated generation's label, distinct from every other cause (the full vocabulary is in the
+#: module docstring).
+CAP_FAILURE_TYPE = "output_token_cap"
+
+#: The output timeout the engine uses when the caller supplies none. The plan's
+#: ``DEFAULT_TASK_TIMEOUT`` is 600 -- a slow model needs ~155 s for one capped IFEval item, so a
+#: smaller default would falsely fail it. Task 7 passes the constant explicitly; importing
+#: ``standard100.runner`` here would be a cycle.
+DEFAULT_TASK_TIMEOUT_SECONDS = 600
 
 #: The one fenced-block shape and the one tag shape a fallback may come from.
 _FENCED_JSON = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 _TOOL_CALL_TAG = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 __all__ = [
-    "CAP_HIT_FAILURE_TYPE",
+    "CAP_FAILURE_TYPE",
+    "DEFAULT_TASK_TIMEOUT_SECONDS",
     "TOOL_FALLBACK_VERSION",
     "TRANSPORT_FAILURE_TYPE",
     "cap_hit",
@@ -228,7 +253,7 @@ def run_one_model(
                 record = run_one_item(
                     session,
                     run_task,
-                    timeout_seconds=settings.get("task_timeout_seconds", 180),
+                    timeout_seconds=settings.get("task_timeout_seconds", DEFAULT_TASK_TIMEOUT_SECONDS),
                     model_alias=alias,
                     checkpoint_path=checkpoint_path,
                     key=key,
@@ -352,7 +377,7 @@ def _generated_record(
     if cap is not None and cap_hit(record, cap):
         record["cap_hit"] = True
         record["correct"] = False
-        record["failure_type"] = CAP_HIT_FAILURE_TYPE
+        record["failure_type"] = CAP_FAILURE_TYPE
     return record
 
 

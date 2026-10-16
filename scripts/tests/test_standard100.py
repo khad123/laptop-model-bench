@@ -366,6 +366,53 @@ class CapabilityAdditionsTests(unittest.TestCase):
         # a task without sampling is byte-identical to the frozen body (R64)
         self.assertEqual(json.dumps(worker.build_chat_request(plain, "unit")), self.FROZEN_BODY)
 
+    def test_a_task_with_tools_puts_the_tool_list_and_auto_choice_in_the_body(self):
+        tools = [{"type": "function",
+                  "function": {"name": "get_weather", "parameters": {"type": "object"}}}]
+        body = worker.build_chat_request(
+            {"category": "practical", "prompt": "P", "tools": tools}, "unit"
+        )
+        self.assertEqual(body["tools"], tools)
+        self.assertEqual(body["tool_choice"], "auto")
+
+    def test_an_item_output_token_cap_overrides_the_category_default(self):
+        plain = worker.build_chat_request({"category": "practical", "prompt": "P"}, "unit")
+        self.assertEqual(plain["max_tokens"], 384)
+        capped = worker.build_chat_request(
+            {"category": "practical", "prompt": "P", "output_token_cap": 64}, "unit"
+        )
+        self.assertEqual(capped["max_tokens"], 64)
+
+    def test_a_tool_only_response_is_returned_not_raised(self):
+        # design 6.3's native path: llama.cpp may strip the parsed call out of the text, so the
+        # OpenAI shape is content "" with finish_reason "tool_calls" and a populated tool_calls list.
+        tool_calls = [{"id": "x", "type": "function",
+                       "function": {"name": "get_weather", "arguments": "{}"}}]
+        payload = {
+            "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": tool_calls},
+                         "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            "timings": {"predicted_per_second": 1.0},
+        }
+
+        class FakeResponse:
+            def read(self):
+                return json.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.object(worker, "urlopen", return_value=FakeResponse()):
+            result = worker.generate_one(
+                "http://127.0.0.1:1", {"category": "practical", "prompt": "P"}, 5, "unit"
+            )
+        self.assertEqual(result["response"], "")
+        self.assertEqual(result["tool_calls"], tool_calls)
+        self.assertEqual(result["finish_reason"], "tool_calls")
+
 
 if __name__ == "__main__":
     unittest.main()

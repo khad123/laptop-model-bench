@@ -65,7 +65,11 @@ def generate_one(base_url: str, task: dict[str, Any], timeout_seconds: int,
     choices = payload.get("choices") or []
     message = choices[0].get("message") if choices else None
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str) or not content.strip():
+    tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
+    has_tool_calls = isinstance(tool_calls, list) and bool(tool_calls)
+    # A tool-only response is the native path (design 6.3): the template/parser may strip the
+    # parsed call out of the generated text, leaving content blank with a populated tool_calls.
+    if (not isinstance(content, str) or not content.strip()) and not has_tool_calls:
         raise RuntimeError("llama.cpp returned no completion text")
     usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
     timings = payload.get("timings")
@@ -73,7 +77,7 @@ def generate_one(base_url: str, task: dict[str, Any], timeout_seconds: int,
         extra = payload.get("model_extra")
         timings = extra.get("timings", {}) if isinstance(extra, dict) else {}
     return {
-        "response": content,
+        "response": content if isinstance(content, str) else "",
         "elapsed_seconds": round(elapsed, 3),
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
@@ -81,7 +85,7 @@ def generate_one(base_url: str, task: dict[str, Any], timeout_seconds: int,
         "generation_tokens_per_second": _number(timings.get("predicted_per_second")),
         "usage": usage,
         "timings": timings,
-        "tool_calls": message.get("tool_calls") if isinstance(message, dict) else None,
+        "tool_calls": tool_calls,
         "finish_reason": choices[0].get("finish_reason") if choices else None,
     }
 

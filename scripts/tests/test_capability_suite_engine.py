@@ -370,6 +370,19 @@ class ItemRecordTests(EngineTestCase):
         )
         self.assertEqual(record["tool_parse_mode"], "none")
 
+    def test_a_tool_only_response_is_generated_native_and_never_restarts(self):
+        # a native tool call carries content ""; it is a generated item, not a transport failure
+        task = _task("bfcl", 1, tools=[{"type": "function", "function": {"name": "get_weather"}}])
+        tool_calls = [{"id": "x", "type": "function",
+                       "function": {"name": "get_weather", "arguments": "{}"}}]
+        record, session, side = self._run(
+            task, _generated(response="", tool_calls=tool_calls, finish_reason="tool_calls")
+        )
+        self.assertEqual(record["status"], "generated")
+        self.assertEqual(record["tool_parse_mode"], "native")
+        self.assertEqual(record["response"], "")
+        session.restart.assert_not_called()
+
 
 # --------------------------------------------------------------------------------------
 # The model block and the suite order (§9.3, §9.7)
@@ -611,6 +624,11 @@ class ModelBlockTests(ModelTestCase):
         sent = generator.call_args[0][1]
         self.assertNotIn("sampling", sent)
         self.assertEqual(sent, task)
+
+    def test_the_timeout_defaults_to_the_plans_600_seconds(self):
+        # a slow model needs ~155 s for one capped IFEval item; 180 s would falsely fail it
+        _, generator = self._run([_task("ifeval", 1)], settings={"context": 4096, "threads": 4})
+        self.assertEqual(generator.call_args[0][2], 600)
 
     def test_both_artifacts_carry_the_scoring_marker(self):
         block, _ = self._run([_task("ifeval", 1)])
