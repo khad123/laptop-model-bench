@@ -39,6 +39,11 @@ _BENCHMARK = "standard-100-v1"
 _OVERALL_METRIC = "quality_index_overall"
 SPEED_SOURCE_LLAMA_BENCH = "llama-bench"
 SPEED_SOURCE_IN_RUN = "standard-100-in-run"
+#: The second measurement protocol's source label (R20). It is deliberately **not** the bare
+#: ``llama-bench`` label: the clean baseline and the legacy quick-screen are both llama-bench
+#: runs, but they are different protocols taken under different conditions, and the
+#: provenance table must not present one as the other.
+SPEED_SOURCE_CLEAN_BASELINE = "llama-bench clean-baseline"
 #: The single name for a measurement whose source label is absent. Settles the three
 #: spellings ("source unknown", "source unlabelled", "unlabelled") on one term used by the
 #: Pareto view, the recommendation strip and the auditor.
@@ -59,6 +64,29 @@ _APP_BATCH_RUN = "local-app-benchmark-python-batch-20261006T045250"
 _APP_BATCH_SUMMARY = f"{_APP_BATCH_RUN}/batch-summary.json"
 _APP_BATCH_VERSION = "20261006T045250"
 _APP_PROTOCOL = "app-generation"
+
+#: The clean-baseline protocol (R48's follow-up). Its artifact lives beside the Standard-100
+#: one, carries its own ``comparable_group`` and is never merged with Standard-100.
+CLEAN_BASELINE = "clean-baseline"
+CLEAN_BASELINE_VERSION = "clean-baseline-20261015"
+_CLEAN_RUN = f"{CLEAN_BASELINE_VERSION}/run.json"
+_CLEAN_MEASUREMENTS = f"{CLEAN_BASELINE_VERSION}/measurements.json"
+_CLEAN_DEFAULT_FROZEN_THREADS = 4
+#: ``(store metric, artifact key, unit)`` for this protocol's resource records. The store
+#: metric names are the corrected fit criterion's own inputs plus the swap-out figure, and
+#: the artifact keys are the sampled MiB figures; a key absent from a run means **no record**
+#: for it (R10), never a zero.
+CLEAN_RESOURCE_METRICS: tuple[tuple[str, str, str], ...] = (
+    ("peak_rss_gib", "peak_rss_mib", "GiB"),
+    ("swap_in_gib", "swap_in_mib", "GiB"),
+    ("swap_out_gib", "swap_out_mib", "GiB"),
+    ("available_ram_gib", "available_min_mib", "GiB"),
+)
+CLEAN_SPEED_METRICS: tuple[tuple[str, str, str], ...] = (
+    ("prefill_tokens_per_second", "prefill_tokens_per_second", "tokens/s"),
+    ("decode_tokens_per_second", "decode_tokens_per_second", "tokens/s"),
+)
+_MIB_PER_GIB = 1024.0
 
 _FOUR_CHOICE = frozenset({"arc_challenge", "hellaswag"})
 _UNUSABLE = re.compile(r"[^a-z0-9._-]")
@@ -115,6 +143,86 @@ class HistoricalGroup:
     protocol: str
     disagreement: str
     entries: tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True)
+class CleanBaselineMeasurement:
+    """One ``(model, threads)`` run of the clean-baseline protocol.
+
+    ``present`` names the store metrics whose artifact key the run actually carries, which is
+    what makes emission key-present-only: a key absent from the artifact yields no record at
+    all, while a key present with a null or unparseable value yields a record whose value is
+    ``None`` (R10). The values are already converted to the store's units (GiB, tokens/s).
+    """
+
+    model_key: str
+    model_file: str
+    threads: int
+    status: str
+    present: frozenset[str]
+    peak_rss_gib: float | None
+    swap_out_gib: float | None
+    swap_in_gib: float | None
+    available_ram_gib: float | None
+    prefill_tokens_per_second: float | None
+    decode_tokens_per_second: float | None
+
+    def swap_in_share(self) -> float | None:
+        """Return swap-in as a fraction of peak RSS, or ``None`` when it is undefined.
+
+        This is the corrected fit criterion's second limb (R48). It is ``None`` - never zero
+        and never a division by zero - when either figure is missing or peak RSS is zero.
+        """
+        if self.swap_in_gib is None or self.peak_rss_gib is None or self.peak_rss_gib <= 0:
+            return None
+        return self.swap_in_gib / self.peak_rss_gib
+
+
+@dataclass(frozen=True)
+class CleanBaselineModel:
+    """One model measured by the clean-baseline protocol, with every one of its runs."""
+
+    model_key: str
+    model_file: str
+    sha256: str
+    size_gib: float | None
+    measurements: tuple[CleanBaselineMeasurement, ...]
+
+    def frozen(self, threads: int) -> CleanBaselineMeasurement | None:
+        """Return the run taken at ``threads``, selected by its recorded thread count.
+
+        Selection is by the recorded value rather than by position, so a reordered artifact
+        cannot silently change which run the store treats as the project's frozen profile.
+        """
+        return next((item for item in self.measurements if item.threads == threads), None)
+
+
+@dataclass(frozen=True)
+class CleanBaseline:
+    """The whole clean-baseline artifact: provenance, settings and every measured run.
+
+    ``comparable_group`` is this protocol's identity, distinct from ``standard-100-v1``, and
+    nothing here is ever merged with the Standard-100 records. The page renders this protocol
+    beside Standard-100 rather than inside it.
+    """
+
+    protocol: str
+    protocol_version: str
+    comparable_group: str
+    measured_at: str
+    build: str
+    binary: str
+    settings: tuple[tuple[str, str], ...]
+    frozen_threads: int
+    threads: tuple[int, ...]
+    contention_floor_gib: float | None
+    contended: bool
+    models: tuple[CleanBaselineModel, ...]
+    source_path: str
+    source_mtime: str
+
+    def measurement_count(self) -> int:
+        return sum(len(model.measurements) for model in self.models)
 
 
 def model_key_from_file(model_file: str) -> str:
@@ -314,12 +422,194 @@ def _truncation_notes(count: int, total: int, settings: dict[str, Any], source_p
 
 
 def build_evidence_store(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
-    """Return the whole evidence stream, ordered by ``(model_key, axis, metric)``."""
+    """Return the whole evidence stream, ordered by ``(model_key, axis, metric)``.
+
+    The clean baseline (R48's follow-up) is the second measurement protocol. Its records
+    carry their own ``comparable_group``, so a metric that both protocols report for the same
+    model is reported by ``audit`` as a cross-group conflict and refused by
+    ``score._sole_record`` rather than aggregated - spec 6.1's guard, deliberately not
+    defeated here.
+    """
     root = Path(root)
     records = (load_standard100(root / _RESULTS / _STANDARD100_RUN, cache_paths)
                + load_speed(root, cache_paths)
-               + load_reliability(root, cache_paths))
+               + load_reliability(root, cache_paths)
+               + load_clean_baseline(root, cache_paths))
     return sorted(records, key=lambda record: (record.model_key, record.axis, record.metric))
+
+
+def load_clean_baseline(root: Path, cache_paths: dict[str, str]) -> list[EvidenceRecord]:
+    """Return the clean-baseline protocol's resource and speed records.
+
+    ``root`` is the project root. Only the run taken at the artifact's recorded
+    ``frozen_threads`` (4, the project's frozen profile) contributes records: the alternate
+    thread count is a within-protocol comparison and is rendered from the artifact itself,
+    because two same-``comparable_group`` records for one ``(model, metric)`` would leave
+    ``score._sole_record`` picking positionally - exactly the selection mode R18 forbids.
+
+    Records are emitted **key-present-only**: a metric whose artifact key is absent yields no
+    record, so the fit verdict for a run that did not sample swap-in stays indeterminate
+    rather than becoming a zero. An absent or unreadable artifact yields ``[]``.
+    """
+    clean = load_clean_baseline_artifact(root)
+    if clean is None:
+        return []
+    records: list[EvidenceRecord] = []
+    for model in clean.models:
+        run = model.frozen(clean.frozen_threads)
+        if run is None:
+            continue
+        identity = {
+            "model_key": model.model_key,
+            "model_label": model.model_file,
+            "model_file": model.model_file,
+            "model_path": cache_paths.get(model.model_file),
+            "protocol": clean.protocol,
+            "protocol_version": clean.protocol_version,
+            "comparable_group": clean.comparable_group,
+            "source_path": clean.source_path,
+            "source_mtime": clean.source_mtime,
+            "installed": model.model_file in cache_paths,
+        }
+        for metric, _, unit in CLEAN_RESOURCE_METRICS:
+            if metric not in run.present:
+                continue
+            records.append(EvidenceRecord(
+                **identity, axis="resource", metric=metric, value=_clean_value(run, metric),
+                unit=unit, correct=None, n=None, num_choices=None,
+                notes=f"threads={run.threads}"))
+        for metric, _, unit in CLEAN_SPEED_METRICS:
+            if metric not in run.present:
+                continue
+            records.append(EvidenceRecord(
+                **identity, axis="speed", metric=metric, value=_clean_value(run, metric),
+                unit=unit, correct=None, n=None, num_choices=None,
+                notes=SPEED_SOURCE_CLEAN_BASELINE))
+    return records
+
+
+def load_clean_baseline_artifact(root: Path) -> CleanBaseline | None:
+    """Return the parsed clean-baseline artifact, or ``None`` when it is absent.
+
+    Both ``run.json`` (provenance and settings) and ``measurements.json`` (the runs) must be
+    readable and carry runs; anything else yields ``None`` so the page states the protocol was
+    not supplied rather than rendering a silent blank or an empty table.
+    """
+    results = Path(root) / _RESULTS
+    run_path = results / _CLEAN_RUN
+    measurements_path = results / _CLEAN_MEASUREMENTS
+    run = _read_json(run_path)
+    measurements = _read_json(measurements_path)
+    rows = measurements.get("runs")
+    if not run or not isinstance(rows, list) or not rows:
+        return None
+    settings = run.get("settings") if isinstance(run.get("settings"), dict) else {}
+    binary = run.get("llama_bench") if isinstance(run.get("llama_bench"), dict) else {}
+    host = run.get("host") if isinstance(run.get("host"), dict) else {}
+    threads = tuple(sorted(int(item) for item in settings.get("threads") or []
+                           if isinstance(item, int) and not isinstance(item, bool)))
+    listable = ("ngl", "p", "n", "repetitions", "delay")
+    display = tuple((name, _display_setting(settings.get(name))) for name in listable
+                    if name in settings)
+    return CleanBaseline(
+        protocol=str(run.get("protocol") or CLEAN_BASELINE),
+        protocol_version=str(run.get("protocol_version") or CLEAN_BASELINE_VERSION),
+        comparable_group=str(run.get("comparable_group") or CLEAN_BASELINE_VERSION),
+        measured_at=str(run.get("measured_at") or ""),
+        build=str(binary.get("build") or ""),
+        binary=str(binary.get("binary") or ""),
+        settings=display,
+        frozen_threads=_frozen_threads(settings),
+        threads=threads,
+        contention_floor_gib=_number(host.get("contention_floor_gib")),
+        contended=bool(host.get("contended")),
+        models=_clean_models(rows, run.get("models")),
+        source_path=str(measurements_path),
+        source_mtime=_source_mtime(measurements_path),
+    )
+
+
+def _frozen_threads(settings: dict[str, Any]) -> int:
+    """Return the recorded frozen-profile thread count, or the project default."""
+    value = settings.get("frozen_threads")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return _CLEAN_DEFAULT_FROZEN_THREADS
+
+
+def _display_setting(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _clean_models(rows: list[Any], models: Any) -> tuple[CleanBaselineModel, ...]:
+    """Return one :class:`CleanBaselineModel` per model file, ordered by file name.
+
+    Provenance (SHA-256, size) comes from ``run.json``'s ``models`` list; a model whose
+    provenance entry is absent still appears, with an empty digest rather than a fabricated
+    one, because its measurement is real even when its provenance is not readable.
+    """
+    provenance = {str(item.get("model_file")): item for item in models or []
+                  if isinstance(item, dict) and item.get("model_file")}
+    grouped: dict[str, list[Any]] = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("model_file"), str):
+            grouped.setdefault(row["model_file"], []).append(row)
+    result = []
+    for model_file in sorted(grouped):
+        entry = provenance.get(model_file, {})
+        measurements = tuple(sorted((_clean_measurement(model_file, row)
+                                     for row in grouped[model_file]),
+                                    key=lambda item: item.threads))
+        result.append(CleanBaselineModel(
+            model_key=model_key_from_file(model_file),
+            model_file=model_file,
+            sha256=str(entry.get("sha256") or ""),
+            size_gib=_number(entry.get("size_gib")),
+            measurements=measurements))
+    return tuple(result)
+
+
+def _clean_measurement(model_file: str, row: dict[str, Any]) -> CleanBaselineMeasurement:
+    """Return one measurement, converting the sampled MiB figures to the store's GiB."""
+    values: dict[str, float | None] = {}
+    present: set[str] = set()
+    for metric, key, _ in CLEAN_RESOURCE_METRICS:
+        if key in row:
+            present.add(metric)
+            values[metric] = _mib_to_gib(row.get(key))
+    for metric, key, _ in CLEAN_SPEED_METRICS:
+        if key in row:
+            present.add(metric)
+            values[metric] = _number(row.get(key))
+    threads = row.get("threads")
+    return CleanBaselineMeasurement(
+        model_key=model_key_from_file(model_file),
+        model_file=model_file,
+        threads=threads if isinstance(threads, int) and not isinstance(threads, bool) else -1,
+        status=str(row.get("status") or ""),
+        present=frozenset(present),
+        peak_rss_gib=values.get("peak_rss_gib"),
+        swap_out_gib=values.get("swap_out_gib"),
+        swap_in_gib=values.get("swap_in_gib"),
+        available_ram_gib=values.get("available_ram_gib"),
+        prefill_tokens_per_second=values.get("prefill_tokens_per_second"),
+        decode_tokens_per_second=values.get("decode_tokens_per_second"))
+
+
+def _mib_to_gib(value: Any) -> float | None:
+    number = _number(value)
+    return None if number is None else round(number / _MIB_PER_GIB, 6)
+
+
+def _clean_value(run: CleanBaselineMeasurement, metric: str) -> float | None:
+    return {
+        "peak_rss_gib": run.peak_rss_gib,
+        "swap_in_gib": run.swap_in_gib,
+        "swap_out_gib": run.swap_out_gib,
+        "available_ram_gib": run.available_ram_gib,
+        "prefill_tokens_per_second": run.prefill_tokens_per_second,
+        "decode_tokens_per_second": run.decode_tokens_per_second,
+    }[metric]
 
 
 def load_historical(root: Path) -> list[HistoricalGroup]:

@@ -626,12 +626,17 @@ class RealArtifactRankTests(unittest.TestCase):
                          if self.ranks.get(key) != jamba_rank])
 
     def test_fit_verdict_counts_are_frozen_on_the_real_store(self):
-        # R48: the legacy artifacts carry only peak swap used, so no verdict is asserted.
+        # R48 + the clean baseline: the legacy artifacts carry only peak swap used, so the
+        # Standard-100 rows assert no verdict. Three of them (the clean-baseline models) are
+        # now "not measured" rather than "indeterminate", because that second protocol
+        # reports the same peak_rss_gib metric and spec 6.1 refuses to select between two
+        # comparable groups - see the audit's comparable_group_conflict findings. The clean
+        # baseline's own verdicts are asserted in its section, not in these rows.
         counts: dict[str, int] = {}
         for item in self.scores:
             counts[item.fit_verdict] = counts.get(item.fit_verdict, 0) + 1
-        self.assertEqual(counts, {score.FIT_VERDICT_INDETERMINATE: 14,
-                                  score.FIT_VERDICT_NOT_MEASURED: 4})
+        self.assertEqual(counts, {score.FIT_VERDICT_INDETERMINATE: 11,
+                                  score.FIT_VERDICT_NOT_MEASURED: 7})
 
     def test_no_fit_verdict_is_asserted_for_the_legacy_artifacts(self):
         self.assertEqual([item.model_key for item in self.scores if item.fits is not None], [])

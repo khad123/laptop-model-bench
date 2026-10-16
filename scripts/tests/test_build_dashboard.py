@@ -38,13 +38,19 @@ BATCH_SUMMARY = RESULTS / "local-app-benchmark-python-batch-20261006T045250" / "
 
 #: Acceptance totals, hand-checked against the artifacts at this commit.
 MODELS = 18
-RECORDS = 213
+RECORDS = 231
 TIE_GROUPS = 5
-FINDINGS = 7
+FINDINGS = 16
 UNUSABLE = 10
-#: 14 models have a Standard-100 run; 4 do not. Neither group carries a fit verdict (R48).
+#: 14 models have a Standard-100 run; 4 do not.
 MEASURED = 14
 UNMEASURED_MODELS = 4
+#: Fit verdicts on the Standard-100 rows: the clean baseline measures 3 of the 14 a second
+#: time, and spec 6.1 withholds their peak RSS from the Standard-100 table rather than
+#: choosing between two comparable groups, so they read "not measured" (7 = 4 + 3) and the
+#: remaining 11 are indeterminate. No Standard-100 row asserts a verdict, so `fits` is blank.
+INDETERMINATE = 11
+NOT_MEASURED = 7
 LOOP_STOPPED = 38
 LOOP_RUNS = 65
 UNMEASURED = (
@@ -235,8 +241,8 @@ class AcceptanceTests(unittest.TestCase):
         verdicts = [model["fit_verdict"] for model in self.models]
         self.assertEqual(verdicts.count("fits"), 0)
         self.assertEqual(verdicts.count("does not fit"), 0)
-        self.assertEqual(verdicts.count("indeterminate"), MEASURED)
-        self.assertEqual(verdicts.count("not measured"), UNMEASURED_MODELS)
+        self.assertEqual(verdicts.count("indeterminate"), INDETERMINATE)
+        self.assertEqual(verdicts.count("not measured"), NOT_MEASURED)
 
     def test_page_carries_the_historical_and_separate_protocol_groups(self):
         """R45: spec 13's two systems and spec 12.3's coding runs are visible and unmerged."""

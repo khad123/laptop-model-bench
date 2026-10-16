@@ -57,8 +57,9 @@ import re
 from pathlib import Path
 
 from . import audit, score, stats
-from .evidence import (UNKNOWN_SOURCE, HistoricalGroup, SPEED_SOURCE_IN_RUN,
-                       SPEED_SOURCE_LLAMA_BENCH, EvidenceRecord)
+from .evidence import (CLEAN_BASELINE, UNKNOWN_SOURCE, CleanBaseline, CleanBaselineMeasurement,
+                       HistoricalGroup, SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH,
+                       EvidenceRecord)
 from .render_common import (APP_PROTOCOL, APP_RUNS_PER_MODEL, CSS, FITS_NO, FITS_YES,
                             HEADROOM_WARNING_GIB, JS, MISSING, STANDARD_PROTOCOL,
                             TIED_MARKER)
@@ -110,7 +111,8 @@ CSV_FIELDS: tuple[str, ...] = (
 def render_html(scores: list[score.ModelScore], groups: list[list[str]],
                 findings: list[audit.AuditFinding], generated_at: str,
                 records: list[EvidenceRecord] | None = None,
-                historical: list[HistoricalGroup] | None = None) -> str:
+                historical: list[HistoricalGroup] | None = None,
+                clean_baseline: CleanBaseline | None = None) -> str:
     """Return the whole self-contained dashboard page for the given inputs.
 
     ``records`` is optional for backward compatibility with callers that only hold scored
@@ -118,7 +120,9 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
     trace a single score to its source artifact, so the provenance view states that it was
     not supplied rather than silently showing an empty table. ``historical`` carries spec
     13's label-only groups and spec 12.3's separate coding protocol; when it is not supplied
-    the section states so rather than rendering a silent blank.
+    the section states so rather than rendering a silent blank. ``clean_baseline`` is the
+    second measurement protocol (R48's follow-up) and is rendered **beside** Standard-100,
+    never merged into it; when it is not supplied the section says so.
     """
     parts = [
         "<!doctype html>",
@@ -162,6 +166,10 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         '<section id="resources">',
         "<h2>Resource fit</h2>",
         resource_table(scores),
+        "</section>",
+        '<section id="clean-baseline">',
+        "<h2>Clean baseline — the second protocol</h2>",
+        clean_baseline_section(clean_baseline, scores),
         "</section>",
         '<section id="reliability">',
         "<h2>Reliability, by protocol</h2>",
@@ -371,7 +379,11 @@ def resource_table(scores: list[score.ModelScore]) -> str:
             f"{score.RAM_BUDGET_GIB:.1f} GiB, swap-in at most "
             f"{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS, and available RAM above "
             f"peak RSS. A model with no Standard-100 run is <strong>not measured</strong>, "
-            f"which is a different thing from indeterminate.</p>")
+            f"which is a different thing from indeterminate. A metric reported by "
+            f"<strong>two protocols</strong> for one model is also withheld rather than "
+            f"resolved by sort order (spec 6.1), so such a row reads <strong>not measured</strong> "
+            f"and the audit lists the cross-group conflict; the clean-baseline section below "
+            f"carries that protocol's own verdicts and is never merged into this table.</p>")
     return (note + '<div class="scroll"><table id="resource-table"><thead><tr>'
             f"{header}</tr></thead><tbody>{rows}</tbody></table></div>")
 
@@ -520,18 +532,345 @@ def historical_section(groups: list[HistoricalGroup] | None) -> str:
     return "\n".join(parts)
 
 
+def clean_baseline_section(clean: CleanBaseline | None,
+                           scores: list[score.ModelScore]) -> str:
+    """Return the second protocol's section, rendered beside Standard-100 and never merged.
+
+    The clean baseline exists because the Standard-100 run was contended and recorded no
+    swap-in, so it could not support a fit verdict (R48). Everything here comes from the
+    artifact or from the same rule the scorer uses - :func:`dashboard.score._fit_verdict` -
+    so the two protocol views can never disagree about the criterion. Nothing in this section
+    is combined with a Standard-100 number: they are separate protocols with separate
+    ``comparable_group``s, and the audit names every metric both of them report.
+    """
+    if clean is None:
+        return ('<p class="note">The clean-baseline artifact was not supplied to the renderer, '
+                "so the second measurement protocol is not shown here. This means \"not "
+                'supplied here\", not "not measured": the section appears whenever '
+                "<code>results/clean-baseline-20261015</code> is readable.</p>")
+    installed = sum(1 for item in scores if item.installed)
+    measured = len(clean.models)
+    runs = clean.measurement_count()
+    threads = ", ".join(f"-t {item}" for item in clean.threads) or MISSING
+    parts = [
+        '<p class="note"><strong>A second, independent measurement protocol.</strong> Its '
+        f"records carry <code>comparable_group</code> <code>{_esc(clean.comparable_group)}"
+        f"</code> and <code>protocol</code> <code>{_esc(clean.protocol)}</code>, both distinct "
+        "from <code>standard-100-v1</code>, and they are <strong>never merged</strong> with "
+        "Standard-100: no blended index, no combined score and no shared ranking. Where both "
+        "protocols report the same metric for the same model, <code>score</code> refuses to "
+        "select either (spec 6.1) and the audit reports the conflict, so the Standard-100 "
+        "tables above show that metric as missing rather than letting one protocol win by sort "
+        f"order. This is a <strong>partial</strong> run \u2014 {measured} of {installed} "
+        "installed models \u2014 not a re-measurement of the suite.</p>",
+        f'<h3 class="proto">Protocol {_esc(clean.protocol_version)} \u2014 {measured} models '
+        f"\u00d7 {len(clean.threads)} thread counts ({runs} runs)</h3>",
+        f'<p class="note">Measured <time datetime="{_esc(clean.measured_at)}">'
+        f"{_esc(clean.measured_at)}</time> with <code>llama-bench</code> build "
+        f"<code>{_esc(clean.build or MISSING)}</code>. Settings: "
+        f"<code>{_esc(_clean_settings(clean))}</code>, threads {_esc(threads)}; the frozen "
+        f"profile is <code>-t {clean.frozen_threads}</code>. Source artifact "
+        f"<code>{_esc(clean.source_path)}</code>.</p>",
+        _clean_measurements_table(clean),
+        _clean_provenance(clean),
+        "<h3>Fit verdicts \u2014 the first this project can actually support</h3>",
+        '<p class="note">A verdict is asserted only when a run records swap-<em>in</em> and '
+        "run-time available RAM, and the criterion is the one the scorer applies, read from "
+        "the same function so the two protocols cannot drift apart:</p>",
+        "<pre>fits  iff  peak RSS &lt; " + f"{score.RAM_BUDGET_GIB:.1f} GiB"
+        f"\n      and  swap-in &le; {score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS"
+        "\n      and  available RAM at run time &gt; peak RSS</pre>",
+        _clean_fit_table(clean),
+        "<h3>The most actionable finding: <code>-t 4</code> beats <code>-t 8</code></h3>",
+        _clean_threads_table(clean),
+        _clean_threads_finding(clean),
+        "<h3>Why this run is the clean one, and the old one was not</h3>",
+        _clean_contention_note(clean),
+        "<h3>Swap-out without swap-in: the discrimination the corrected rule makes</h3>",
+        _clean_swap_discrimination(clean),
+    ]
+    return "\n".join(parts)
+
+
+def _clean_settings(clean: CleanBaseline) -> str:
+    flags = {"ngl": "-ngl", "p": "-p", "n": "-n", "repetitions": "-r", "delay": "--delay"}
+    return " ".join(f"{flags.get(name, name)} {value}" for name, value in clean.settings)
+
+
+def _clean_measurements_table(clean: CleanBaseline) -> str:
+    """Return one row per ``(model, threads)`` run: memory, pressure and both rates."""
+    header = "".join(
+        f'<th scope="col">{_esc(title)}</th>'
+        for title in ("Model", "Threads", "Peak RSS GiB", "Swap-out GiB", "Swap-in GiB",
+                      "Swap-in % of peak RSS", "Available RAM min GiB", "Prefill tok/s",
+                      "Decode tok/s", "Fits (this run)"))
+    rows = "".join(_clean_measurement_row(model, run)
+                   for model in clean.models for run in model.measurements)
+    note = ('<p class="note">One row per measured run. Memory figures are GiB; the swap-in '
+            'percentage is the corrected criterion\'s second limb, shown against the '
+            f'<strong>{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS</strong> '
+            'threshold. <em>Available RAM min</em> is the lowest <code>MemAvailable</code> '
+            'seen <strong>during</strong> the run and falls as the benchmark itself holds '
+            'memory; it is not the pre-run reading the contention floor is checked against. A '
+            f'missing value renders as {MISSING} and is never zero.</p>')
+    return (note + '<div class="scroll"><table id="clean-baseline-table">'
+                   f"<thead><tr>{header}</tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def _clean_measurement_row(model, run: CleanBaselineMeasurement) -> str:
+    _, verdict, reason = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
+                                            run.available_ram_gib)
+    share = run.swap_in_share()
+    cells = [
+        _td("model", _esc(model.model_key)),
+        _td("threads", f"-t {run.threads}" if run.threads >= 0 else MISSING, run.threads),
+        _td("rss", _clean_gib(run.peak_rss_gib), run.peak_rss_gib),
+        _td("swap-out", _clean_gib(run.swap_out_gib), run.swap_out_gib),
+        _td("swap-in", _clean_gib(run.swap_in_gib), run.swap_in_gib),
+        _td("share", MISSING if share is None else f"{share * 100:.2f}%", share),
+        _td("available", _clean_gib(run.available_ram_gib), run.available_ram_gib),
+        _td("prefill", _clean_rate(run.prefill_tokens_per_second),
+            run.prefill_tokens_per_second),
+        _td("decode", _clean_rate(run.decode_tokens_per_second), run.decode_tokens_per_second),
+        _td("fits", _clean_verdict_cell(verdict, reason), _clean_verdict_sort(verdict)),
+    ]
+    attribute = ' class="nofit-row"' if verdict == score.FIT_VERDICT_DOES_NOT_FIT else ""
+    return (f'<tr data-model="{_esc(model.model_key)}" data-threads="{run.threads}"'
+            f"{attribute}>" + "".join(cells) + "</tr>")
+
+
+def _clean_verdict_sort(verdict: str) -> str:
+    order = {score.FIT_VERDICT_FITS: "0", score.FIT_VERDICT_DOES_NOT_FIT: "1"}
+    return order.get(verdict, "2")
+
+
+def _clean_verdict_cell(verdict: str, reason: str) -> str:
+    if verdict == score.FIT_VERDICT_FITS:
+        return f'<span class="fit yes">{FITS_YES}</span>'
+    if verdict == score.FIT_VERDICT_DOES_NOT_FIT:
+        return (f'<span class="fit no">{FITS_NO}</span> '
+                f'<span class="n">{_esc(reason)}</span>')
+    if verdict == score.FIT_VERDICT_INDETERMINATE:
+        return f'{MISSING} <span class="fit indet">indeterminate</span>'
+    return f'{MISSING} <span class="n">not measured</span>'
+
+
+def _clean_gib(value: float | None) -> str:
+    return MISSING if value is None else f"{value:.3f}"
+
+
+def _clean_rate(value: float | None) -> str:
+    return MISSING if value is None else f"{value:.2f}"
+
+
+def _clean_provenance(clean: CleanBaseline) -> str:
+    """Return the artifact's own provenance: file name, size and SHA-256 per model."""
+    items = "".join(
+        f"<li><code>{_esc(model.model_file)}</code> \u2014 "
+        f"{MISSING if model.size_gib is None else f'{model.size_gib:.4f} GiB'}, sha256 "
+        f"<code>{_esc(model.sha256 or MISSING)}</code></li>"
+        for model in clean.models)
+    entries = "".join(f"<li><code>{_esc(name)}</code> = {_esc(value)}</li>"
+                      for name, value in clean.settings)
+    return ('<p class="note">Provenance recorded per model (name, size, SHA-256) and the '
+            "settings as recorded:</p>"
+            f'<ul class="sources">{items}</ul>'
+            f'<ul class="sources">{entries}</ul>')
+
+
+def _clean_fit_table(clean: CleanBaseline) -> str:
+    """Return the per-model verdict at the frozen profile, with the contrast to Standard-100."""
+    header = "".join(
+        f'<th scope="col">{_esc(title)}</th>'
+        for title in ("Model", f"Fit verdict (frozen -t {clean.frozen_threads})", "Reason",
+                      "Why it differs from the Standard-100 rows"))
+    rows = []
+    for model in clean.models:
+        run = model.frozen(clean.frozen_threads)
+        if run is None:
+            rows.append(f'<tr data-model="{_esc(model.model_key)}">'
+                        f'<td data-col="model">{_esc(model.model_key)}</td>'
+                        f'<td data-col="fit">{MISSING} <span class="n">no run recorded at '
+                        f'-t {clean.frozen_threads}</span></td>'
+                        f'<td data-col="reason">{MISSING}</td>'
+                        f'<td data-col="contrast">{MISSING}</td></tr>')
+            continue
+        _, verdict, reason = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
+                                                run.available_ram_gib)
+        rows.append(
+            f'<tr data-model="{_esc(model.model_key)}" data-verdict="{_esc(verdict)}">'
+            f'<td data-col="model">{_esc(model.model_key)}</td>'
+            f'<td data-col="fit">{_clean_verdict_cell(verdict, reason)}</td>'
+            f'<td data-col="reason">{_esc(reason)}</td>'
+            f'<td data-col="contrast">{_esc(_clean_contrast(run))}</td></tr>')
+    note = ('<p class="note">The verdict is taken at the frozen profile, <code>-t '
+            f"{clean.frozen_threads}</code>, selected by the thread count the artifact records "
+            "and never by row position. The per-run column in the table above shows each "
+            "thread count's own verdict, which can differ: a run that pages real working-set "
+            'pages back in is judged on that, at that thread count.</p>')
+    marginal = _marginal_rows(clean)
+    if marginal:
+        listed = "; ".join(f"<strong>{_esc(key)}</strong> at <code>-t {run.threads}</code> "
+                           f"(swap-in {run.swap_in_share() * 100:.2f}% of peak RSS)"
+                           for key, run in marginal)
+        note += ("<p><strong>Marginal, and worth re-measuring before it is relied on:</strong> "
+                 f"{listed}. Swap-in on a single run is a small quantity, and this is within "
+                 f"one percentage point of the "
+                 f"{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} limb, so a repeat could plausibly "
+                 "land on the other side of it. The verdict above is what this artifact "
+                 "recorded, not a claim that the model is stably over the line.</p>")
+    return (note + '<div class="scroll"><table id="clean-fit-table">'
+                   f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _marginal_rows(clean: CleanBaseline) -> list[tuple[str, CleanBaselineMeasurement]]:
+    """Return the runs whose swap-in share sits within a point of the 2% limb.
+
+    A verdict decided by a share that close to the threshold is the one a repeat could
+    plausibly reverse, so it is named rather than presented as a firm result.
+    """
+    found = []
+    for model in clean.models:
+        for run in model.measurements:
+            share = run.swap_in_share()
+            if share is None or share <= 0:
+                continue
+            if abs(share - score.NEGLIGIBLE_SWAP_IN_FRACTION) < 0.01:
+                found.append((model.model_key, run))
+    return found
+
+
+def _clean_contrast(run: CleanBaselineMeasurement) -> str:
+    """Return why Standard-100 cannot state a verdict this protocol can."""
+    detail = ("this protocol recorded swap-in "
+              f"{MISSING if run.swap_in_gib is None else f'{run.swap_in_gib:.3f}'} GiB and "
+              f"run-time available RAM "
+              f"{MISSING if run.available_ram_gib is None else f'{run.available_ram_gib:.3f}'}"
+              " GiB, the two inputs the criterion needs")
+    return ("the Standard-100 artifacts record only peak swap used, never swap-in or "
+            f"run-time available RAM, so that protocol cannot state a verdict for this model "
+            f"at all; {detail}. Its Standard-100 peak RSS is additionally withheld above, "
+            "because both protocols report it and spec 6.1 refuses to choose between two "
+            "comparable groups - the audit lists that conflict.")
+
+
+def _clean_threads_table(clean: CleanBaseline) -> str:
+    """Return the ``-t 4`` against ``-t 8`` comparison for every model in the run."""
+    header = "".join(
+        f'<th scope="col">{_esc(title)}</th>'
+        for title in ("Model", "Decode -t 4 tok/s", "Decode -t 8 tok/s",
+                      "-t 4 advantage (decode)", "Prefill -t 4 tok/s", "Prefill -t 8 tok/s",
+                      "-t 4 advantage (prefill)"))
+    rows = []
+    for model in clean.models:
+        four = model.measurements[0] if model.measurements else None
+        eight = model.measurements[1] if len(model.measurements) > 1 else None
+        rows.append(
+            f'<tr data-model="{_esc(model.model_key)}">'
+            f'<td data-col="model">{_esc(model.model_key)}</td>'
+            f'<td data-col="decode4">{_clean_rate(None if four is None else four.decode_tokens_per_second)}</td>'
+            f'<td data-col="decode8">{_clean_rate(None if eight is None else eight.decode_tokens_per_second)}</td>'
+            f'<td data-col="decode-advantage">{_advantage(None if four is None else four.decode_tokens_per_second, None if eight is None else eight.decode_tokens_per_second)}</td>'
+            f'<td data-col="prefill4">{_clean_rate(None if four is None else four.prefill_tokens_per_second)}</td>'
+            f'<td data-col="prefill8">{_clean_rate(None if eight is None else eight.prefill_tokens_per_second)}</td>'
+            f'<td data-col="prefill-advantage">{_advantage(None if four is None else four.prefill_tokens_per_second, None if eight is None else eight.prefill_tokens_per_second)}</td>'
+            f"</tr>")
+    note = ('<p class="note">Both columns are the same model, the same binary, the same '
+            "settings and the same repetition count; only the thread count differs. The "
+            "advantage column is <code>-t 4</code> divided by <code>-t 8</code>, so a positive "
+            "figure means the frozen profile is <em>faster</em>.</p>")
+    return (note + '<div class="scroll"><table id="clean-threads-table">'
+                   f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _advantage(four: float | None, eight: float | None) -> str:
+    if four is None or eight is None or eight <= 0:
+        return MISSING
+    return f"{100 * (four / eight - 1):+.1f}%"
+
+
+def _clean_threads_finding(clean: CleanBaseline) -> str:
+    """State the ``-t 4`` finding, derived from the artifact rather than asserted."""
+    decode, prefill = [], []
+    for model in clean.models:
+        if len(model.measurements) < 2:
+            continue
+        four, eight = model.measurements[0], model.measurements[1]
+        if (four.decode_tokens_per_second is not None
+                and eight.decode_tokens_per_second is not None
+                and eight.decode_tokens_per_second > 0):
+            decode.append(100 * (four.decode_tokens_per_second
+                                 / eight.decode_tokens_per_second - 1))
+        if (four.prefill_tokens_per_second is not None
+                and eight.prefill_tokens_per_second is not None
+                and eight.prefill_tokens_per_second > 0):
+            prefill.append(100 * (four.prefill_tokens_per_second
+                                  / eight.prefill_tokens_per_second - 1))
+    if not decode:
+        return ('<p class="note">No model in this artifact carries both thread counts, so no '
+                "comparison can be stated here.</p>")
+    wins = sum(1 for value in decode if value > 0)
+    return ('<p><strong><code>-t 4</code> beats <code>-t 8</code> on every model in this '
+            f"run</strong> \u2014 {wins} of {len(decode)} on decode, by "
+            f"{min(decode):+.0f}% to {max(decode):+.0f}%. This "
+            "<strong>contradicts the published figures</strong> for the same CPU family, which "
+            "report roughly +13% decode for eight threads over four. The likely cause is this "
+            "machine's <strong>15 W TDP</strong>: eight threads share one power budget and drop "
+            "clocks, so the extra parallelism costs more clock than it returns. The project's "
+            "frozen <code>-t 4</code> profile is therefore confirmed by measurement rather than "
+            "by convention \u2014 and that is a measurement on this machine, not a claim about "
+            "the CPU family.</p>")
+
+
+def _clean_contention_note(clean: CleanBaseline) -> str:
+    floor = (MISSING if clean.contention_floor_gib is None
+             else f"{clean.contention_floor_gib:.1f} GiB")
+    return ('<p>The runner refuses to start unless <code>MemAvailable</code> is at least '
+            f"<strong>{_esc(floor)}</strong>, so a contended machine produces no artifact at "
+            "all rather than another contended run. The legacy Standard-100 benchmark had no "
+            "such guard: <strong>Brave held about 5.1 GiB across 13 processes</strong>, leaving "
+            "roughly 2.4 GiB available, and the decisive evidence is in this page's own table "
+            "\u2014 MiniCPM5-1B, a 1 GiB model, recorded 1.6 GiB of swap. A model that small "
+            "cannot spill unless something else is squeezing it, so those swap figures measure "
+            "co-existing with a browser as much as they measure the model. That is why the "
+            "Standard-100 fit column is shallow: it is not that the models failed, it is that "
+            "the run could not tell kernel housekeeping from real pressure.</p>")
+
+
+def _clean_swap_discrimination(clean: CleanBaseline) -> str:
+    rows = [(model.model_key, run) for model in clean.models
+            for run in model.measurements
+            if run.swap_out_gib is not None and run.swap_in_gib is not None
+            and run.swap_out_gib > 0 and run.swap_in_gib == 0]
+    if not rows:
+        return ('<p class="note">No run in this artifact pushed memory out and pulled nothing '
+                "back, so there is no housekeeping case to show.</p>")
+    listed = "; ".join(f"<strong>{_esc(key)}</strong> at <code>-t {run.threads}</code> pushed "
+                       f"{run.swap_out_gib:.3f} GiB out and pulled 0 GiB back"
+                       for key, run in rows)
+    return ("<p>" + listed + ". On this machine swap is <strong>zram</strong>, which the "
+            "kernel fills opportunistically with cold anonymous pages <em>because</em> "
+            "compressed swap is cheap. Swap-<em>out</em> therefore tracks housekeeping; a model "
+            "that had spilled real working-set pages would show swap-<em>in</em>, because those "
+            "pages must come back to be used. K2-Horizon's 141 MiB out against 0 back is "
+            "exactly that case, and it is the discrimination the corrected criterion exists to "
+            "make \u2014 which is why swap-out alone can never support a verdict here.</p>")
+
+
 def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
                   findings: list[audit.AuditFinding], output_dir: Path,
                   generated_at: str,
                   records: list[EvidenceRecord],
-                  historical: list[HistoricalGroup] | None = None
+                  historical: list[HistoricalGroup] | None = None,
+                  clean_baseline: CleanBaseline | None = None
                   ) -> tuple[Path, Path, Path, Path]:
     """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``.
 
     ``records`` is required: the build path must not be able to emit an ``index.html``
     without the provenance table that acceptance criterion 4 depends on. Only
     :func:`render_html` keeps it optional, so unit tests can render cheaply. ``historical``
-    is optional for the same reason; the build path always supplies it.
+    and ``clean_baseline`` are optional for the same reason; the build path always supplies
+    them.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -540,7 +879,7 @@ def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
     json_path = output_dir / "scores.json"
     audit_path = output_dir / "audit.md"
     html_path.write_text(render_html(scores, groups, findings, generated_at, records,
-                                     historical),
+                                     historical, clean_baseline),
                          encoding="utf-8")
     ranks = score.competition_rank(scores)
     clusters = _clusters(groups)

@@ -1051,14 +1051,16 @@ class RealArtifactRenderTests(unittest.TestCase):
         self.assertNotIn("composite index", self.markup.lower())
 
     def test_no_fit_verdict_is_asserted_and_every_spill_is_still_visible(self):
-        # R48: the 14 measured models are indeterminate, not "does not fit"; the 4 with no
-        # Standard-100 run are "not measured". The swap values remain on the page.
+        # R48: the 11 Standard-100 models that nothing else measures are indeterminate, never
+        # "does not fit". The 7 "not measured" rows are the 4 with no Standard-100 run plus
+        # the 3 the clean baseline now also measures, whose peak RSS is withheld by spec 6.1's
+        # comparable-group guard. The swap values remain on the page for all of them.
         measured = [item for item in self.scores
                     if item.fit_verdict == score.FIT_VERDICT_INDETERMINATE]
         unmeasured = [item for item in self.scores
                       if item.fit_verdict == score.FIT_VERDICT_NOT_MEASURED]
-        self.assertEqual(len(measured), 14)
-        self.assertEqual(len(unmeasured), 4)
+        self.assertEqual(len(measured), 11)
+        self.assertEqual(len(unmeasured), 7)
         self.assertEqual([item.model_key for item in self.scores if item.fits is not None], [])
         table = _table(self.markup, "resource-table")
         self.assertNotIn("\u2717", table)
@@ -1067,12 +1069,19 @@ class RealArtifactRenderTests(unittest.TestCase):
             row = _table_row(self.markup, "resource-table", item.model_key)
             self.assertIn("indeterminate", _td_in(row, "fits"))
             self.assertIn(f"{item.peak_swap_used_gib:.2f}", _td_in(row, "swap"))
+        for item in unmeasured:
+            if item.peak_swap_used_gib is None:
+                continue
+            row = _table_row(self.markup, "resource-table", item.model_key)
+            self.assertIn(f"{item.peak_swap_used_gib:.2f}", _td_in(row, "swap"))
 
     def test_pareto_plots_every_model_with_a_speed_and_score(self):
         eligible = [item for item in self.scores
                     if item.quality_index is not None
                     and item.decode_tokens_per_second is not None]
-        self.assertEqual(len(eligible), 14)
+        # 14 models have a Standard-100 run; 3 of them lose their decode rate to the clean
+        # baseline's comparable-group conflict, so 11 remain plottable from this protocol.
+        self.assertEqual(len(eligible), 11)
         svg = render.pareto_svg(self.scores)
         self.assertEqual(svg.count('class="pt '), len(eligible))
         for item in eligible:
@@ -1097,20 +1106,20 @@ class RealArtifactRenderTests(unittest.TestCase):
         svg = render.pareto_svg(self.scores)
         expected = _expected_frontier(self.scores)
         self.assertEqual(expected, {
-            "k2-horizon-0.9b-q4_k_m", "microsoft_phi-4-mini-instruct-q4_k_m",
-            "minicpm5-1b-q4_k_m", "minicpm5-2b-q4_k_m", "nanbeige4.2-3b-q4_k_m",
-            "neohorse-1-4b.q4_k_m", "qwen_qwen3.5-0.8b-q4_k_m", "toolcall-2b-q4_k_m"})
+            "microsoft_phi-4-mini-instruct-q4_k_m", "nanbeige4.2-3b-q4_k_m",
+            "neohorse-1-4b.q4_k_m", "qwen_qwen3.5-0.8b-q4_k_m", "qwen_qwen3.5-2b-q4_k_m",
+            "toolcall-2b-q4_k_m"})
         plotted = [item for item in self.scores
                    if item.quality_index is not None
                    and item.decode_tokens_per_second is not None]
-        self.assertEqual(len(plotted), 14)
+        self.assertEqual(len(plotted), 11)
         seen_frontier = {item.model_key for item in plotted
                          if "frontier" in _svg_state(svg, item.model_key)}
         seen_dominated = {item.model_key for item in plotted
                           if "dominated" in _svg_state(svg, item.model_key)}
         self.assertEqual(seen_frontier, expected)
         self.assertEqual(seen_dominated, {item.model_key for item in plotted} - expected)
-        self.assertEqual(len(seen_dominated), 6)
+        self.assertEqual(len(seen_dominated), 5)
 
     def test_pareto_note_names_every_unplottable_model(self):
         # the §12.4 never-dropped guarantee: deleting this note must fail the suite
@@ -1141,11 +1150,13 @@ class RealArtifactRenderTests(unittest.TestCase):
         section = _section(self.markup, "provenance")
         self.assertIn("Source path and date", section)
         sources = re.search(r'<ul class="sources">(.*?)</ul>', section, re.S).group(1)
-        self.assertEqual(sources.count("<li>"), 16)
-        self.assertIn("213 records", section)
+        self.assertEqual(sources.count("<li>"), 17)
+        self.assertIn("231 records", section)
         self.assertIn("standard-100-v1/all-models-20261005/summary.json", sources)
         self.assertIn("local-app-benchmark-python-batch-20261006T045250/batch-summary.json",
                       sources)
+        # the second protocol's own artifact is a source, listed beside the others
+        self.assertIn("clean-baseline-20261015/measurements.json", sources)
 
 
 if __name__ == "__main__":

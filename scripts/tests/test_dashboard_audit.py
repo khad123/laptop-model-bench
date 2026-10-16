@@ -448,11 +448,19 @@ class RealArtifactAuditTests(unittest.TestCase):
         self.assertEqual([finding for finding in self.findings
                           if finding.kind == _CONFLICTING], [])
 
-    def test_no_comparable_group_conflicts_exist_in_the_real_store(self):
-        # R43 inertness: no (model, axis, metric) spans two comparable groups today, so the
-        # guard changes no rendered number
-        self.assertEqual([finding for finding in self.findings
-                          if finding.kind == _COMPARABLE_CONFLICT], [])
+    def test_comparable_group_conflicts_are_exactly_the_clean_baseline_overlap(self):
+        # R43 is no longer inert: the clean baseline is a second protocol measuring the same
+        # three models, so every metric both protocols report for them is refused by
+        # score._sole_record. The set is exact, so a new cross-protocol overlap that nobody
+        # intended would fail this test rather than appear silently on the page.
+        conflicts = {finding.model_key for finding in self.findings
+                     if finding.kind == _COMPARABLE_CONFLICT}
+        self.assertEqual(conflicts, {"k2-horizon-0.9b-q4_k_m", "minicpm5-1b-q4_k_m",
+                                     "minicpm5-2b-q4_k_m"})
+        metrics = {finding.detail.split(" ")[0] for finding in self.findings
+                   if finding.kind == _COMPARABLE_CONFLICT}
+        self.assertEqual(metrics, {"resource/peak_rss_gib", "speed/prefill_tokens_per_second",
+                                   "speed/decode_tokens_per_second"})
 
 
 if __name__ == "__main__":

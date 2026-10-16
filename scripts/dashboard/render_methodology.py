@@ -28,11 +28,26 @@ def _swap_sentence(swap: list[float], scores: list[score.ModelScore]) -> str:
             f"{indeterminate} models are indeterminate and {not_measured} are not measured.")
 
 
-def _fit_criterion_block() -> list[str]:
+def _verdict_counts(scores: list[score.ModelScore]) -> dict[str, int]:
+    """Return the four fit verdicts' counts over the scored rows.
+
+    Derived rather than hard-coded: a second protocol legitimately changes these numbers, and
+    a frozen count would turn this prose into a false statement about the store it describes.
+    """
+    return {verdict: sum(1 for item in scores if item.fit_verdict == verdict)
+            for verdict in (score.FIT_VERDICT_FITS, score.FIT_VERDICT_DOES_NOT_FIT,
+                            score.FIT_VERDICT_INDETERMINATE, score.FIT_VERDICT_NOT_MEASURED)}
+
+
+def _fit_criterion_block(scores: list[score.ModelScore]) -> list[str]:
     """Return the corrected fit-criterion prose, the headline correction and the counter-evidence."""
+    counts = _verdict_counts(scores)
+    withheld = sum(1 for item in scores
+                   if item.fit_verdict == score.FIT_VERDICT_NOT_MEASURED
+                   and item.quality_index is not None)
     return [
         "<h3>Fit criterion (corrected)</h3>",
-        "<p><strong>No fit verdict is asserted for the existing dataset.</strong> The "
+        "<p><strong>No fit verdict is asserted for the Standard-100 dataset.</strong> The "
         "Standard-100 artifacts record only <code>peak_swap_used_gib</code> \u2014 peak swap "
         "<em>used</em>. On this machine swap is <strong>zram</strong>: compressed RAM, which "
         "the kernel fills opportunistically with cold anonymous pages <em>because</em> "
@@ -40,10 +55,11 @@ def _fit_criterion_block() -> list[str]:
         "with real memory pressure, and <code>pswpout</code> is not a pressure signal here. "
         "Measured live, a 1 GiB model (MiniCPM5-1B) at 1072 MiB peak RSS with 3.9 GiB of RAM "
         "free still produced ~49 MiB of swap-out with only ~1.3 MiB swapped back in \u2014 "
-        "housekeeping, not pressure. So the truthful verdict for the 14 measured models is "
-        "<strong>indeterminate</strong>, not \u201cdoes not fit\u201d; the 4 models with no "
-        "Standard-100 run are <strong>not measured</strong>. The two are labelled and "
-        "explained differently on the resource table, never collapsed onto one em dash.</p>",
+        "housekeeping, not pressure. So the truthful verdict for the models that protocol "
+        f"measured is <strong>indeterminate</strong>, not \u201cdoes not fit\u201d; the "
+        f"{counts[score.FIT_VERDICT_NOT_MEASURED]} models with no selectable resource "
+        "measurement are <strong>not measured</strong>. The two are labelled and explained "
+        "differently on the resource table, never collapsed onto one em dash.</p>",
         "<p>A verdict is asserted <strong>only</strong> when a run records swap-<em>in</em> "
         "and run-time available RAM, and the criterion is:</p>",
         f"<pre>fits  iff  peak_rss_gib &lt; {score.RAM_BUDGET_GIB:.1f}\n"
@@ -53,8 +69,19 @@ def _fit_criterion_block() -> list[str]:
         f"<strong>{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS</strong>, an order of "
         f"magnitude above the live measurement (~1.3 MiB swap-in against 1072 MiB RSS, about "
         f"0.1%) so that genuine paging of the working set is still caught. The legacy "
-        f"artifacts carry neither <code>swap_in_gib</code> nor <code>available_ram_gib</code>, "
-        f"so no existing model can satisfy this test.</p>",
+        f"Standard-100 artifacts carry neither <code>swap_in_gib</code> nor "
+        f"<code>available_ram_gib</code>, so no Standard-100 model can satisfy this test.</p>",
+        "<p><strong>This page now applies that test for real.</strong> The clean-baseline "
+        "section measures three models a second time, uncontended, recording swap-in and "
+        "run-time available RAM, so it is the first place on this page where a "
+        "<strong>fit verdict is asserted at all</strong> \u2014 see that section for the "
+        "verdicts and the per-thread figures behind them. Those verdicts belong to that "
+        "protocol, not to Standard-100, and are never merged with it. Where both protocols "
+        "report the same metric for one model, spec 6.1 refuses to select either, so "
+        f"{withheld} models that do have a Standard-100 resource record are shown as "
+        "<strong>not measured</strong> here rather than resolved by sort order; the auditor "
+        "lists each such conflict. A verdict that is withheld for that reason is a gap in "
+        "this table, not a claim that the model does not fit.</p>",
         "<p><strong>Headline corrected.</strong> The honest statement is not that zero of 18 "
         "models fit: it is that <strong>no model fit alongside a ~5 GiB browser, and the "
         "fit test could not tell kernel housekeeping from real pressure</strong>. The original "
@@ -143,8 +170,16 @@ def methodology_block(scores: list[score.ModelScore]) -> str:
         "repeated measurement; each speed cell names its source.</li>",
         f"<li>Swap telemetry <strong>{'exists' if swap else 'is absent'}</strong>: "
         f"{_swap_sentence(swap, scores)}</li>",
+        "<li><strong>Second protocol.</strong> The clean-baseline section reports a separate, "
+        "uncontended <code>llama-bench</code> protocol with its own "
+        "<code>comparable_group</code>. It is shown beside Standard-100 and never merged with "
+        "it: no blended index and no combined score. Its records are the only ones on this "
+        "page that carry swap-<em>in</em> and run-time available RAM, so they are the only "
+        "ones that can support a fit verdict, and that verdict is asserted in that section "
+        "alone. Where both protocols report the same metric the value is withheld here and "
+        "reported by the auditor as a comparable-group conflict.</li>",
         "</ul>",
-        *_fit_criterion_block(),
+        *_fit_criterion_block(scores),
         "<h3>How to read the Pareto, resource, reliability and provenance views</h3>",
         "<ul>",
         "<li><strong>Pareto.</strong> The scatter plots the quality index (y) against "
