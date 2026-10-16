@@ -89,6 +89,12 @@ _FORMAT_COMPLIANCE = "format_compliance"
 _UNUSABLE_LOOP_REASON = "loop-stop rate >= 50%"
 _UNUSABLE_FORMAT_REASON = "format compliance < 50%"
 _FIT_REASON_NOT_MEASURED = "no Standard-100 resource measurement recorded"
+#: The peak RSS exists but spec 6.1 refuses to select it, because more than one
+#: ``comparable_group`` reports it. That is a different state from "not recorded at all", and
+#: it must not borrow that reason: the row's own swap column proves a measurement exists.
+_FIT_REASON_WITHHELD = ("this model's peak RSS is reported by more than one comparable_group, "
+                        "so spec 6.1 selects neither and no fit verdict can be based on it; the "
+                        "audit reports the conflict")
 #: One reason per missing key, so the verdict never claims a cause the run's own records
 #: contradict. The legacy case (both keys absent) keeps the original wording.
 _FIT_REASON_INDETERMINATE = ("legacy artifact records only peak swap used, which cannot "
@@ -264,7 +270,8 @@ def _score_model(model_key: str, records: list[EvidenceRecord],
     installed = any(item.installed for item in ordered)
     fits, fit_verdict, fit_reason = _fit_verdict(
         peak_rss_gib, swap_in.value if swap_in else None,
-        available_ram.value if available_ram else None)
+        available_ram.value if available_ram else None,
+        withheld=_withheld(ordered, _RESOURCE, _PEAK_RSS))
 
     return ModelScore(
         model_key=model_key,
@@ -338,6 +345,19 @@ def _metric_record(records: list[EvidenceRecord], axis: str, metric: str
                          if record.axis == axis and record.metric == metric])
 
 
+def _withheld(records: list[EvidenceRecord], axis: str, metric: str) -> bool:
+    """Return True when ``(axis, metric)`` has records but spec 6.1 refuses to select one.
+
+    A metric is withheld when it carries more than one ``comparable_group``: two protocols
+    measured the same thing and neither may be preferred. This is deliberately distinguished
+    from "no record at all", because the two states must not be explained by the same reason -
+    a model with a withheld peak RSS still has a recorded Standard-100 measurement.
+    """
+    groups = {record.comparable_group for record in records
+              if record.axis == axis and record.metric == metric}
+    return len(groups) > 1
+
+
 def _sole_record(records: list[EvidenceRecord]) -> EvidenceRecord | None:
     """Return the one record usable for aggregation, or None when comparable groups conflict.
 
@@ -375,7 +395,8 @@ def _unusable_reasons(loop_stop_rate: float | None, format_compliance: float | N
 
 
 def _fit_verdict(peak_rss_gib: float | None, swap_in_gib: float | None,
-                 available_ram_gib: float | None) -> tuple[bool | None, str, str]:
+                 available_ram_gib: float | None, withheld: bool = False
+                 ) -> tuple[bool | None, str, str]:
     """Return ``(fits, fit_verdict, fit_reason)`` for the corrected spec 5.7 rule (R48).
 
     A verdict is asserted **only** when the run records swap-*in* and run-time available RAM.
@@ -395,8 +416,16 @@ def _fit_verdict(peak_rss_gib: float | None, swap_in_gib: float | None,
     run lacks **either** new field yields "indeterminate", with a reason that names the key
     actually missing rather than asserting a cause the run's records may contradict. The two
     are kept distinct so their em dashes are not read as the same thing.
+
+    ``withheld`` distinguishes the two ways ``peak_rss_gib`` can arrive as ``None``: the metric
+    was never recorded, or it was recorded by more than one ``comparable_group`` and spec 6.1
+    refused to select one. Both keep the "not measured" verdict - no verdict is supportable
+    either way - but they get **different reasons**, because the second case has a measurement
+    and telling the reader there is none would be false.
     """
     if peak_rss_gib is None:
+        if withheld:
+            return None, FIT_VERDICT_NOT_MEASURED, _FIT_REASON_WITHHELD
         return None, FIT_VERDICT_NOT_MEASURED, _FIT_REASON_NOT_MEASURED
     if swap_in_gib is None and available_ram_gib is None:
         return None, FIT_VERDICT_INDETERMINATE, _FIT_REASON_INDETERMINATE

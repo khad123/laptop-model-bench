@@ -16,8 +16,12 @@ mechanism depends on:
 Run as ``python3 scripts/tests/test_dashboard_clean_baseline.py`` (unittest, stdlib only).
 """
 
+import contextlib
+import html
+import io
 import json
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -91,6 +95,11 @@ def _records_for(row):
     with tempfile.TemporaryDirectory() as tmp:
         _write_artifact(tmp, [row])
         return evidence.load_clean_baseline(Path(tmp), {})
+
+
+def _text(markup):
+    """Return the visible text of an HTML fragment, whitespace-collapsed."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", markup))).strip()
 
 
 def _by_metric(records):
@@ -496,11 +505,17 @@ class SectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.clean = evidence.load_clean_baseline_artifact(ROOT)
+        cls.repeats = evidence.load_clean_repeats(ROOT)
         cls.records, cls.scores, cls.groups, cls.findings = _store()
         cls.markup = render.render_html(cls.scores, cls.groups, cls.findings, GENERATED_AT,
                                         cls.records, None, cls.clean)
         cls.section = re.search(r'<section id="clean-baseline">.*?</section>', cls.markup,
                                 re.S).group(0)
+        cls.with_repeats = render.render_html(cls.scores, cls.groups, cls.findings,
+                                              GENERATED_AT, cls.records, None, cls.clean,
+                                              cls.repeats)
+        cls.repeat_section = re.search(r'<section id="clean-baseline">.*?</section>',
+                                       cls.with_repeats, re.S).group(0)
 
     def test_the_section_carries_its_own_protocol_label(self):
         self.assertIn(GROUP, self.section)
@@ -595,6 +610,372 @@ class SectionTests(unittest.TestCase):
         table = render._clean_measurements_table(clean)
         self.assertIn(render.MISSING, table)
         self.assertNotIn(">0.000<", table.split("Swap-out")[1][:400])
+
+
+@unittest.skipUnless(ARTIFACT.is_dir(), "clean-baseline artifact not present")
+class WithheldReasonTests(unittest.TestCase):
+    """R49: "no record at all" and "recorded but withheld" must never share a reason."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records, cls.scores, cls.groups, cls.findings = _store()
+        cls.markup = render.render_html(cls.scores, cls.groups, cls.findings, GENERATED_AT,
+                                        cls.records)
+        cls.table = re.search(r'<table id="resource-table">.*?</table>', cls.markup,
+                              re.S).group(0)
+
+    def _row(self, model_key):
+        return re.search(r'<tr[^>]*data-model="' + re.escape(model_key) + r'"[^>]*>.*?</tr>',
+                         self.table, re.S).group(0)
+
+    def _fits(self, model_key):
+        return re.search(r'<td data-col="fits"[^>]*>(.*?)</td>', self._row(model_key),
+                         re.S).group(1)
+
+    def _swap(self, model_key):
+        return re.search(r'<td data-col="swap"[^>]*>(.*?)</td>', self._row(model_key),
+                         re.S).group(1)
+
+    def test_the_withheld_rows_and_the_missing_rows_render_different_reasons(self):
+        withheld = self._fits("k2-horizon-0.9b-q4_k_m")
+        missing = self._fits("minicpm5-2b-q8_0")
+        self.assertNotEqual(_text(withheld), _text(missing))
+
+    def test_the_withheld_reason_does_not_claim_there_is_no_measurement(self):
+        # the row's own swap column proves a Standard-100 measurement exists, so a reason
+        # saying none was recorded would contradict the same row.
+        withheld = self._fits("k2-horizon-0.9b-q4_k_m")
+        self.assertIn("comparable_group", withheld)
+        self.assertNotIn("no Standard-100 resource measurement recorded", withheld)
+        self.assertIn("1.57", self._swap("k2-horizon-0.9b-q4_k_m"))
+
+    def test_the_missing_reason_does_not_borrow_the_conflict_cause(self):
+        for model_key in ("minicpm5-2b-q8_0", "qwen_qwen3.5-4b-q4_k_m"):
+            missing = self._fits(model_key)
+            self.assertIn("no Standard-100 resource measurement recorded", missing)
+            self.assertNotIn("comparable_group", missing)
+            self.assertEqual(_text(self._swap(model_key)), render.MISSING)
+
+    def test_both_keep_the_same_verdict_word(self):
+        for model_key in ("k2-horizon-0.9b-q4_k_m", "minicpm5-2b-q8_0"):
+            self.assertIn("not measured", self._fits(model_key))
+            self.assertNotIn("indeterminate", self._fits(model_key))
+            self.assertNotIn("does not fit", self._fits(model_key))
+
+    def test_the_reason_is_shipped_in_the_csv_not_only_on_the_page(self):
+        scores = {row.model_key: row for row in self.scores}
+        self.assertIn("comparable_group", scores["k2-horizon-0.9b-q4_k_m"].fit_reason)
+        self.assertIn("no Standard-100 resource measurement recorded",
+                      scores["minicpm5-2b-q8_0"].fit_reason)
+
+    def test_a_synthetic_conflict_and_a_synthetic_absence_differ(self):
+        base = dict(model_label="A.gguf", model_file="A.gguf", model_path=None,
+                    correct=None, n=None, num_choices=None, protocol="p",
+                    protocol_version="v", source_path="s", source_mtime="t", installed=False)
+        only_missing = score.score_models(
+            [evidence.EvidenceRecord(model_key="a", axis="resource", metric="elapsed_seconds",
+                                     value=1.0, unit="s", comparable_group="g1", **base)])
+        both = score.score_models(
+            [evidence.EvidenceRecord(model_key="a", axis="resource", metric="peak_rss_gib",
+                                     value=1.0, unit="GiB", comparable_group="g1", **base),
+             evidence.EvidenceRecord(model_key="a", axis="resource", metric="peak_rss_gib",
+                                     value=2.0, unit="GiB", comparable_group="g2", **base)])
+        self.assertEqual(only_missing[0].fit_verdict, score.FIT_VERDICT_NOT_MEASURED)
+        self.assertEqual(both[0].fit_verdict, score.FIT_VERDICT_NOT_MEASURED)
+        self.assertIn("no Standard-100 resource measurement", only_missing[0].fit_reason)
+        self.assertIn("comparable_group", both[0].fit_reason)
+        self.assertNotEqual(only_missing[0].fit_reason, both[0].fit_reason)
+
+
+class ProvenanceMergeTests(unittest.TestCase):
+    """R50: a subset re-run must not truncate provenance, nor bypass the change guard."""
+
+    def _recorded(self, names):
+        return {"models": [{"model_file": name, "model_path": "/tmp/none", "sha256": "a" * 64,
+                            "size_bytes": 1, "size_gib": 0.0} for name in names]}
+
+    def test_a_subset_rerun_preserves_the_other_models_provenance(self):
+        existing = self._recorded(["A.gguf", "B.gguf", "C.gguf"])
+        refreshed = [{"model_file": "B.gguf", "model_path": "/tmp/b", "sha256": "b" * 64,
+                      "size_bytes": 2, "size_gib": 0.1}]
+        merged = runner.merge_provenance(existing["models"], refreshed)
+        self.assertEqual([item["model_file"] for item in merged],
+                         ["A.gguf", "B.gguf", "C.gguf"])
+        self.assertEqual([item["sha256"] for item in merged],
+                         ["a" * 64, "b" * 64, "a" * 64])
+
+    def test_a_changed_model_trips_the_guard_even_when_it_is_not_requested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "A.gguf"
+            second = Path(tmp) / "B.gguf"
+            first.write_bytes(b"aaa")
+            second.write_bytes(b"bbb")
+            recorded = {"models": [{"model_file": "A.gguf", "model_path": str(first),
+                                    "sha256": runner.sha256_of(first)},
+                                   {"model_file": "B.gguf", "model_path": str(second),
+                                    "sha256": runner.sha256_of(second)}]}
+            requested = [runner.model_entry(second)]
+            runner.guard_unchanged(recorded, requested, False)  # unchanged: passes
+            first.write_bytes(b"aaa-changed")
+            with self.assertRaises(runner.RunError) as caught:
+                runner.guard_unchanged(recorded, requested, False)
+            self.assertIn("A.gguf", str(caught.exception))
+            self.assertIn("not requested this time", str(caught.exception))
+            runner.guard_unchanged(recorded, requested, True)  # --force is the escape hatch
+
+    def test_an_unreadable_recorded_path_is_not_evidence_of_a_change(self):
+        recorded = {"models": [{"model_file": "gone.gguf", "model_path": "/nonexistent/x.gguf",
+                                "sha256": "a" * 64}]}
+        runner.guard_unchanged(recorded, [], False)
+
+    def test_a_subset_rerun_over_a_copy_of_the_real_artifact_keeps_all_three_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = Path(tmp) / "artifact"
+            shutil.copytree(ARTIFACT, copied)
+            before = json.loads((copied / "run.json").read_text(encoding="utf-8"))["models"]
+            self.assertEqual(len(before), 3)
+            names = _subset_resume(copied, "MiniCPM5-1B-Q4_K_M.gguf")
+            self.assertEqual(names, ["K2-Horizon-0.9B-Q4_K_M.gguf", "MiniCPM5-1B-Q4_K_M.gguf",
+                                     "MiniCPM5-2B-Q4_K_M.gguf"])
+            runs = json.loads((copied / "measurements.json").read_text(encoding="utf-8"))["runs"]
+            self.assertEqual(len(runs), 6)
+
+    def test_a_no_op_resume_does_not_move_the_measured_at(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = Path(tmp) / "artifact"
+            shutil.copytree(ARTIFACT, copied)
+            before = json.loads((copied / "run.json").read_text(encoding="utf-8"))
+            _subset_resume(copied, "MiniCPM5-1B-Q4_K_M.gguf")
+            after = json.loads((copied / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(after["measured_at"], before["measured_at"])
+
+
+def _subset_resume(directory, model_file):
+    """Re-run the committed runner for one model already recorded, against ``directory``."""
+    fake = directory / "fake-llama-bench"
+    fake.write_text("#!/bin/sh\necho '| llama | 1 GiB | 1 B | CPU | 4 | pp512 | 1.00 ± 0.1 |'\n"
+                    "echo '| llama | 1 GiB | 1 B | CPU | 4 | tg128 | 1.00 ± 0.1 |'\n"
+                    "echo 'build: fake (1)'\n", encoding="utf-8")
+    fake.chmod(0o755)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        result = runner.main(["--models", model_file, "--threads", "4", "--out", str(directory),
+                              "--llama-bench", str(fake), "--available-min-gib", "0.1"])
+    assert result == 0, f"runner exited {result}"
+    payload = json.loads((directory / "run.json").read_text(encoding="utf-8"))
+    return [item["model_file"] for item in payload["models"]]
+
+
+class ForceAndMessageTests(unittest.TestCase):
+    def test_force_never_destroys_a_recorded_measurement(self):
+        existing = [_run_row(threads=4, decode_tokens_per_second=10.0)]
+        failure = [{"model_file": "A-Q4_K_M.gguf", "threads": 4, "status": "error",
+                    "error": "boom"}]
+        merged = runner.merge_runs(existing, failure, True)
+        self.assertEqual(merged[0]["status"], "ok")
+        self.assertEqual(merged[0]["decode_tokens_per_second"], 10.0)
+
+    def test_force_still_replaces_a_recorded_measurement_with_a_new_one(self):
+        existing = [_run_row(threads=4, decode_tokens_per_second=10.0)]
+        newer = [_run_row(threads=4, decode_tokens_per_second=20.0)]
+        self.assertEqual(runner.merge_runs(existing, newer, True)[0][
+            "decode_tokens_per_second"], 20.0)
+        self.assertEqual(runner.merge_runs(existing, newer, False)[0][
+            "decode_tokens_per_second"], 10.0)
+
+    def test_a_failed_run_never_replaces_a_recorded_measurement_without_force(self):
+        existing = [_run_row(threads=4, decode_tokens_per_second=10.0)]
+        failure = [{"model_file": "A-Q4_K_M.gguf", "threads": 4, "status": "error"}]
+        self.assertEqual(runner.merge_runs(existing, failure, False)[0]["status"], "ok")
+
+    def test_the_contention_message_makes_no_claim_about_history(self):
+        message = runner.check_contention(1.0, 999.0)
+        self.assertIn("999.00 GiB contention floor", message)
+        self.assertNotIn("all held", message)
+        self.assertNotIn("clean baseline", message)
+        self.assertNotIn(">= 999.0 GiB", message)
+
+    def test_the_contention_message_says_the_reading_is_the_start_of_the_run(self):
+        self.assertIn("before the run", runner.check_contention(1.0))
+
+
+@unittest.skipUnless(ARTIFACT.is_dir(), "clean-baseline artifact not present")
+class ThreadHeaderTests(unittest.TestCase):
+    """R51: a printed number must name the thread count it was actually measured at."""
+
+    def _artifact(self, threads, frozen):
+        rows = []
+        for value in threads:
+            rows.append(_run_row(threads=value, decode_tokens_per_second=float(value),
+                                 prefill_tokens_per_second=float(value) + 100))
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_artifact(tmp, rows, frozen=frozen, threads=threads)
+            return evidence.load_clean_baseline_artifact(Path(tmp))
+
+    def test_the_headers_name_the_thread_counts_actually_measured(self):
+        clean = self._artifact((2, 4, 8), 4)
+        table = render._clean_threads_table(clean)
+        headers = re.findall(r'<th scope="col">(.*?)</th>', table, re.S)
+        self.assertIn("Decode -t 2 tok/s", headers)
+        self.assertIn("Decode -t 4 tok/s", headers)
+        self.assertNotIn("Decode -t 8 tok/s", headers)
+
+    def test_the_figure_under_each_header_was_measured_at_that_count(self):
+        clean = self._artifact((2, 4, 8), 4)
+        table = render._clean_threads_table(clean)
+        body = re.search(r"<tbody>(.*?)</tbody>", table, re.S).group(1)
+        cells = dict(re.findall(r'<td data-col="([^"]+)"[^>]*>(.*?)</td>', body, re.S))
+        self.assertEqual(cells["decode4"].strip(), "2.00")   # -t 2, the first column
+        self.assertEqual(cells["decode8"].strip(), "4.00")   # -t 4, header says -t 4
+        self.assertEqual(render.comparison_threads(clean), (2, 4))
+
+    def test_the_finding_uses_the_same_thread_counts_as_the_table(self):
+        clean = self._artifact((2, 4, 8), 4)
+        finding = render._clean_threads_finding(clean)
+        self.assertIn("-t 2</code> beats <code>-t 4", finding)
+        self.assertNotIn("-t 8", finding)
+
+    def test_a_three_count_artifact_no_longer_mislabels_the_rows(self):
+        # the pre-fix behaviour printed the -t 2 rate under a literal "-t 4" header
+        clean = self._artifact((2, 4), 4)
+        headers = re.findall(r'<th scope="col">(.*?)</th>',
+                             render._clean_threads_table(clean), re.S)
+        self.assertIn("Decode -t 2 tok/s", headers)
+
+
+@unittest.skipUnless(ARTIFACT.is_dir(), "clean-baseline artifact not present")
+class RepeatRunTests(unittest.TestCase):
+    """R52: a quantity two runs disagree about is shown as both runs, not hedged in prose."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.clean = evidence.load_clean_baseline_artifact(ROOT)
+        cls.repeats = evidence.load_clean_repeats(ROOT)
+        cls.records, cls.scores, cls.groups, cls.findings = _store()
+        cls.markup = render.render_html(cls.scores, cls.groups, cls.findings, GENERATED_AT,
+                                        cls.records, None, cls.clean, cls.repeats)
+        cls.section = re.search(r'<section id="clean-baseline">.*?</section>', cls.markup,
+                                re.S).group(0)
+
+    def test_the_repeat_artifact_is_discovered_and_labelled(self):
+        self.assertEqual([item.label for item in self.repeats], ["repeat-20261016"])
+        self.assertEqual(len(self.repeats[0].models), 3)
+
+    def test_the_repeat_is_not_ingested_into_the_evidence_store(self):
+        # it is a second run of the same group; ingesting it would leave _sole_record picking
+        # positionally, so it is rendered beside the primary record instead.
+        self.assertEqual([record.source_path for record in self.records
+                          if "repeat-" in record.source_path], [])
+        self.assertEqual(len(self.records), 231)
+
+    def test_both_runs_figures_are_rendered_for_the_disagreeing_model(self):
+        self.assertIn("Two runs of the same committed runner disagree", self.section)
+        self.assertIn("2.98%", self.section)
+        self.assertIn("0.16%", self.section)
+        self.assertIn("0.073 GiB", self.section)
+        self.assertIn("not settled", self.section)
+        self.assertIn(render.FITS_NO, self.section)
+        self.assertIn(render.FITS_YES, self.section)
+
+    def test_the_repeat_table_shows_every_run_of_the_frozen_profile(self):
+        table = re.search(r'<table id="clean-repeat-table">.*?</table>', self.section, re.S)
+        self.assertIsNotNone(table)
+        body = re.search(r"<tbody>(.*?)</tbody>", table.group(0), re.S).group(1)
+        rows = re.findall(r"<tr([^>]*)>", body)
+        self.assertEqual(len(rows), 6)
+        self.assertIn('data-run="clean-baseline-20261015"', table.group(0))
+        self.assertIn('data-run="repeat-20261016"', table.group(0))
+
+    def test_the_fit_table_marks_which_model_the_repeat_disagrees_about(self):
+        table = re.search(r'<table id="clean-fit-table">.*?</table>', self.section, re.S).group(0)
+        body = re.search(r"<tbody>(.*?)</tbody>", table, re.S).group(1)
+        rows = {re.search(r'data-model="([^"]+)"', attrs).group(1):
+                re.search(r'data-repeats-agree="([^"]+)"', attrs)
+                for attrs in re.findall(r"<tr([^>]*)>", body)}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows["minicpm5-2b-q4_k_m"].group(1), "no")
+        self.assertEqual(rows["minicpm5-1b-q4_k_m"].group(1), "yes")
+        self.assertEqual(rows["k2-horizon-0.9b-q4_k_m"].group(1), "yes")
+
+    def test_the_caveat_names_the_observed_repeat_instead_of_speculating(self):
+        self.assertNotIn("could plausibly", self.section)
+        self.assertIn("repeat-20261016", self.section)
+
+    def test_the_repeat_source_path_is_stated_so_a_reader_can_find_it(self):
+        self.assertIn("clean-baseline-20261015/repeat-20261016/measurements.json", self.section)
+
+    def test_the_repeated_page_is_deterministic(self):
+        again = render.render_html(self.scores, self.groups, self.findings, GENERATED_AT,
+                                   self.records, None, self.clean, self.repeats)
+        self.assertEqual(self.markup, again)
+
+    def test_without_repeats_the_section_still_hedges_honestly(self):
+        markup = render.render_html(self.scores, self.groups, self.findings, GENERATED_AT,
+                                    self.records, None, self.clean, ())
+        self.assertIn("has not been repeated", markup)
+        self.assertNotIn("Two runs of the same committed runner disagree", markup)
+
+
+class SpeedSourceShapeTests(unittest.TestCase):
+    """R53: a registered source must not be drawn or labelled as "source unknown"."""
+
+    def test_the_second_protocol_has_its_own_shape_and_legend_entry(self):
+        shape = render._pareto_shape(evidence.SPEED_SOURCE_CLEAN_BASELINE)
+        self.assertNotEqual(shape, "square")
+        self.assertEqual(shape, "triangle")
+        legend = "".join(render._pareto_legend(66, 26, 800))
+        self.assertIn(f"{evidence.SPEED_SOURCE_CLEAN_BASELINE} (triangle)", legend)
+        self.assertEqual(legend.count("source unknown"), 1)
+
+    def test_the_registered_sources_are_all_distinct(self):
+        shapes = [render._pareto_shape(source) for source in
+                  (evidence.SPEED_SOURCE_LLAMA_BENCH, evidence.SPEED_SOURCE_IN_RUN,
+                   evidence.SPEED_SOURCE_CLEAN_BASELINE)]
+        self.assertEqual(len(set(shapes)), 3)
+        self.assertEqual(render._pareto_shape("something else entirely"), "square")
+
+    @unittest.skipUnless(ARTIFACT.is_dir(), "clean-baseline artifact not present")
+    def test_a_point_from_the_second_protocol_is_labelled_not_source_unknown(self):
+        records, scores, _, _ = _store()
+        key = next(item.model_key for item in scores if item.quality_index is not None)
+        extra = evidence.EvidenceRecord(
+            model_key=key, model_label="A.gguf", model_file="A.gguf", model_path=None,
+            axis="speed", metric="decode_tokens_per_second", value=42.0, unit="tokens/s",
+            correct=None, n=None, num_choices=None, protocol=evidence.CLEAN_BASELINE,
+            protocol_version=GROUP, comparable_group="only-one-group-here",
+            source_path="s", source_mtime="t", installed=False,
+            notes=evidence.SPEED_SOURCE_CLEAN_BASELINE)
+        only = [item for item in records
+                if not (item.model_key == key and item.metric == "decode_tokens_per_second")]
+        svg = render.pareto_svg(score.score_models(only + [extra]))
+        self.assertIn('data-source="llama-bench clean-baseline"', svg)
+        self.assertIn('data-shape="triangle"', svg)
+        self.assertIn("source llama-bench clean-baseline", svg)
+        markers = [line for line in svg.splitlines() if 'data-model="' + key + '"' in line]
+        self.assertEqual(len(markers), 1)
+        self.assertNotIn("source unknown", markers[0])
+
+
+@unittest.skipUnless(ARTIFACT.is_dir(), "clean-baseline artifact not present")
+class ThreadFindingWordingTests(unittest.TestCase):
+    def test_the_finding_falls_back_to_n_of_m_when_one_model_disagrees(self):
+        rows = [_run_row(model_file="A.gguf", threads=4, decode_tokens_per_second=10.0),
+                _run_row(model_file="A.gguf", threads=8, decode_tokens_per_second=5.0),
+                _run_row(model_file="B.gguf", threads=4, decode_tokens_per_second=5.0),
+                _run_row(model_file="B.gguf", threads=8, decode_tokens_per_second=10.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_artifact(tmp, rows)
+            clean = evidence.load_clean_baseline_artifact(Path(tmp))
+        finding = render._clean_threads_finding(clean)
+        self.assertIn("1 of 2 models", finding)
+        self.assertNotIn("on every model", finding)
+
+    def test_the_finding_says_every_model_only_when_every_model_agrees(self):
+        rows = [_run_row(model_file="A.gguf", threads=4, decode_tokens_per_second=10.0),
+                _run_row(model_file="A.gguf", threads=8, decode_tokens_per_second=5.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_artifact(tmp, rows)
+            clean = evidence.load_clean_baseline_artifact(Path(tmp))
+        self.assertIn("on every model", render._clean_threads_finding(clean))
 
 
 if __name__ == "__main__":

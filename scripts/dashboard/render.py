@@ -58,8 +58,8 @@ from pathlib import Path
 
 from . import audit, score, stats
 from .evidence import (CLEAN_BASELINE, UNKNOWN_SOURCE, CleanBaseline, CleanBaselineMeasurement,
-                       HistoricalGroup, SPEED_SOURCE_IN_RUN, SPEED_SOURCE_LLAMA_BENCH,
-                       EvidenceRecord)
+                       HistoricalGroup, SPEED_SOURCE_CLEAN_BASELINE, SPEED_SOURCE_IN_RUN,
+                       SPEED_SOURCE_LLAMA_BENCH, EvidenceRecord)
 from .render_common import (APP_PROTOCOL, APP_RUNS_PER_MODEL, CSS, FITS_NO, FITS_YES,
                             HEADROOM_WARNING_GIB, JS, MISSING, STANDARD_PROTOCOL,
                             TIED_MARKER)
@@ -112,7 +112,8 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
                 findings: list[audit.AuditFinding], generated_at: str,
                 records: list[EvidenceRecord] | None = None,
                 historical: list[HistoricalGroup] | None = None,
-                clean_baseline: CleanBaseline | None = None) -> str:
+                clean_baseline: CleanBaseline | None = None,
+                clean_repeats: tuple[CleanBaseline, ...] = ()) -> str:
     """Return the whole self-contained dashboard page for the given inputs.
 
     ``records`` is optional for backward compatibility with callers that only hold scored
@@ -169,7 +170,7 @@ def render_html(scores: list[score.ModelScore], groups: list[list[str]],
         "</section>",
         '<section id="clean-baseline">',
         "<h2>Clean baseline — the second protocol</h2>",
-        clean_baseline_section(clean_baseline, scores),
+        clean_baseline_section(clean_baseline, scores, clean_repeats),
         "</section>",
         '<section id="reliability">',
         "<h2>Reliability, by protocol</h2>",
@@ -308,18 +309,9 @@ def pareto_svg(scores: list[score.ModelScore], width: int = 900,
                      f"(source {source}); {summary}")
         x, y = sx(item.decode_tokens_per_second), sy(item.quality_index)
         shape = _pareto_shape(source)
-        attributes = (f'class="pt {state}" data-model="{_esc(item.model_key)}" '
-                      f'data-source="{_esc(source)}"')
-        if shape == "diamond":
-            parts.append(f"<polygon {attributes} points=\"{_diamond(x, y)}\">"
-                         f"<title>{title}</title></polygon>")
-        elif shape == "square":
-            side = POINT_RADIUS * 1.8
-            parts.append(f'<rect {attributes} x="{x - side / 2:.2f}" y="{y - side / 2:.2f}" '
-                         f'width="{side}" height="{side}"><title>{title}</title></rect>')
-        else:
-            parts.append(f'<circle {attributes} cx="{x:.2f}" cy="{y:.2f}" '
-                         f'r="{POINT_RADIUS}"><title>{title}</title></circle>')
+        extra = (f' data-model="{_esc(item.model_key)}" data-source="{_esc(source)}"'
+                 f' data-shape="{shape}"')
+        parts.append(_swatch(shape, x, y, f"pt {state}", extra, f"<title>{title}</title>"))
     parts.extend(_pareto_legend(left, top, plot_w))
     parts.append("</svg>")
     return "\n".join(parts)
@@ -336,19 +328,13 @@ def _pareto_legend(left: int, top: int, plot_w: int) -> list[str]:
     entries = (
         ("circle", f"{SPEED_SOURCE_LLAMA_BENCH} (circle)"),
         ("diamond", f"{SPEED_SOURCE_IN_RUN} (diamond)"),
+        ("triangle", f"{SPEED_SOURCE_CLEAN_BASELINE} (triangle)"),
         ("square", "source unknown (square)"),
     )
     parts = []
     for index, (shape, label) in enumerate(entries):
         cy = y + index * 18
-        if shape == "diamond":
-            parts.append(f'<polygon class="legend" points="{_diamond(x, cy)}"/>')
-        elif shape == "square":
-            side = POINT_RADIUS * 1.8
-            parts.append(f'<rect class="legend" x="{x - side / 2:.2f}" '
-                         f'y="{cy - side / 2:.2f}" width="{side}" height="{side}"/>')
-        else:
-            parts.append(f'<circle class="legend" cx="{x}" cy="{cy}" r="{POINT_RADIUS}"/>')
+        parts.append(_swatch(shape, x, cy, "legend"))
         parts.append(f'<text class="legend-label" x="{x + 12}" y="{cy + 4}">'
                      f"{_esc(label)}</text>")
     return parts
@@ -533,15 +519,21 @@ def historical_section(groups: list[HistoricalGroup] | None) -> str:
 
 
 def clean_baseline_section(clean: CleanBaseline | None,
-                           scores: list[score.ModelScore]) -> str:
+                           scores: list[score.ModelScore],
+                           repeats: tuple[CleanBaseline, ...] = ()) -> str:
     """Return the second protocol's section, rendered beside Standard-100 and never merged.
 
     The clean baseline exists because the Standard-100 run was contended and recorded no
     swap-in, so it could not support a fit verdict (R48). Everything here comes from the
-    artifact or from the same rule the scorer uses - :func:`dashboard.score._fit_verdict` -
+    artifacts or from the same rule the scorer uses - :func:`dashboard.score._fit_verdict` -
     so the two protocol views can never disagree about the criterion. Nothing in this section
     is combined with a Standard-100 number: they are separate protocols with separate
     ``comparable_group``s, and the audit names every metric both of them report.
+
+    ``repeats`` are further runs of the same protocol. A verdict that two runs of the same
+    committed tool disagree about is presented as **both** runs with both figures, because a
+    quantity that moved is a measurement of uncertainty, not something to be summarised in
+    prose as a possibility.
     """
     if clean is None:
         return ('<p class="note">The clean-baseline artifact was not supplied to the renderer, '
@@ -571,6 +563,7 @@ def clean_baseline_section(clean: CleanBaseline | None,
         f"<code>{_esc(_clean_settings(clean))}</code>, threads {_esc(threads)}; the frozen "
         f"profile is <code>-t {clean.frozen_threads}</code>. Source artifact "
         f"<code>{_esc(clean.source_path)}</code>.</p>",
+        _clean_repeats_note(clean, repeats),
         _clean_measurements_table(clean),
         _clean_provenance(clean),
         "<h3>Fit verdicts \u2014 the first this project can actually support</h3>",
@@ -580,8 +573,11 @@ def clean_baseline_section(clean: CleanBaseline | None,
         "<pre>fits  iff  peak RSS &lt; " + f"{score.RAM_BUDGET_GIB:.1f} GiB"
         f"\n      and  swap-in &le; {score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} of peak RSS"
         "\n      and  available RAM at run time &gt; peak RSS</pre>",
-        _clean_fit_table(clean),
-        "<h3>The most actionable finding: <code>-t 4</code> beats <code>-t 8</code></h3>",
+        _clean_fit_table(clean, repeats),
+        _clean_repeat_table(clean, repeats),
+        _clean_disagreement_note(clean, repeats),
+        f"<h3>The most actionable finding: <code>-t {comparison_threads(clean)[0]}</code> "
+        f"beats <code>-t {comparison_threads(clean)[1]}</code></h3>",
         _clean_threads_table(clean),
         _clean_threads_finding(clean),
         "<h3>Why this run is the clean one, and the old one was not</h3>",
@@ -590,6 +586,25 @@ def clean_baseline_section(clean: CleanBaseline | None,
         _clean_swap_discrimination(clean),
     ]
     return "\n".join(parts)
+
+
+def _clean_repeats_note(clean: CleanBaseline, repeats: tuple[CleanBaseline, ...]) -> str:
+    """Return the run inventory: the primary artifact plus every repeat and its timestamp."""
+    if not repeats:
+        return ('<p class="note">This protocol has been run once. A second run would be written '
+                f"beside it as <code>{_esc(clean.protocol_version)}/repeat-&lt;date&gt;/</code> "
+                "and rendered here as well.</p>")
+    items = "".join(
+        f'<li><code>{_esc(repeat.label)}</code> \u2014 measured <time datetime="'
+        f'{_esc(repeat.measured_at)}">{_esc(repeat.measured_at)}</time>, '
+        f"{repeat.measurement_count()} runs, source <code>{_esc(repeat.source_path)}</code></li>"
+        for repeat in repeats)
+    return (f'<p class="note"><strong>{len(repeats)} repeat run'
+            f'{"" if len(repeats) == 1 else "s"} of the same committed runner</strong> exists '
+            "beside the primary artifact; each is the same schema, the same protocol and the "
+            "same recorded settings, and each is rendered here rather than averaged into the "
+            "primary record:</p>"
+            f'<ul class="sources">{items}</ul>')
 
 
 def _clean_settings(clean: CleanBaseline) -> str:
@@ -648,8 +663,8 @@ def _clean_verdict_cell(verdict: str, reason: str) -> str:
     if verdict == score.FIT_VERDICT_FITS:
         return f'<span class="fit yes">{FITS_YES}</span>'
     if verdict == score.FIT_VERDICT_DOES_NOT_FIT:
-        return (f'<span class="fit no">{FITS_NO}</span> '
-                f'<span class="n">{_esc(reason)}</span>')
+        detail = f' <span class="n">{_esc(reason)}</span>' if reason else ""
+        return f'<span class="fit no">{FITS_NO}</span>{detail}'
     if verdict == score.FIT_VERDICT_INDETERMINATE:
         return f'{MISSING} <span class="fit indet">indeterminate</span>'
     return f'{MISSING} <span class="n">not measured</span>'
@@ -678,8 +693,12 @@ def _clean_provenance(clean: CleanBaseline) -> str:
             f'<ul class="sources">{entries}</ul>')
 
 
-def _clean_fit_table(clean: CleanBaseline) -> str:
-    """Return the per-model verdict at the frozen profile, with the contrast to Standard-100."""
+def _clean_fit_table(clean: CleanBaseline, repeats: tuple[CleanBaseline, ...] = ()) -> str:
+    """Return the per-model verdict at the frozen profile, with the contrast to Standard-100.
+
+    When repeats exist, each model's cell also carries every repeat's own verdict and share, so
+    the reader sees that the verdict is not settled rather than reading a caveat that hedges it.
+    """
     header = "".join(
         f'<th scope="col">{_esc(title)}</th>'
         for title in ("Model", f"Fit verdict (frozen -t {clean.frozen_threads})", "Reason",
@@ -697,30 +716,139 @@ def _clean_fit_table(clean: CleanBaseline) -> str:
             continue
         _, verdict, reason = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
                                                 run.available_ram_gib)
+        others = _repeat_verdicts(model.model_key, clean, repeats)
+        cell = _clean_verdict_cell(verdict, reason)
+        for label, other_verdict, other_run in others:
+            cell += (f'<br><span class="n">+ {_esc(label)}: '
+                     f"{_esc(other_verdict)} at swap-in "
+                     f"{_clean_share(other_run)} of peak RSS</span>")
+        agrees = "yes" if all(item[1] == verdict for item in others) else "no"
         rows.append(
-            f'<tr data-model="{_esc(model.model_key)}" data-verdict="{_esc(verdict)}">'
+            f'<tr data-model="{_esc(model.model_key)}" data-verdict="{_esc(verdict)}"'
+            f' data-repeats-agree="{agrees}">'
             f'<td data-col="model">{_esc(model.model_key)}</td>'
-            f'<td data-col="fit">{_clean_verdict_cell(verdict, reason)}</td>'
+            f'<td data-col="fit">{cell}</td>'
             f'<td data-col="reason">{_esc(reason)}</td>'
             f'<td data-col="contrast">{_esc(_clean_contrast(run))}</td></tr>')
     note = ('<p class="note">The verdict is taken at the frozen profile, <code>-t '
             f"{clean.frozen_threads}</code>, selected by the thread count the artifact records "
             "and never by row position. The per-run column in the table above shows each "
             "thread count's own verdict, which can differ: a run that pages real working-set "
-            'pages back in is judged on that, at that thread count.</p>')
-    marginal = _marginal_rows(clean)
-    if marginal:
-        listed = "; ".join(f"<strong>{_esc(key)}</strong> at <code>-t {run.threads}</code> "
-                           f"(swap-in {run.swap_in_share() * 100:.2f}% of peak RSS)"
-                           for key, run in marginal)
-        note += ("<p><strong>Marginal, and worth re-measuring before it is relied on:</strong> "
-                 f"{listed}. Swap-in on a single run is a small quantity, and this is within "
-                 f"one percentage point of the "
-                 f"{score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} limb, so a repeat could plausibly "
-                 "land on the other side of it. The verdict above is what this artifact "
-                 "recorded, not a claim that the model is stably over the line.</p>")
+            "pages back in is judged on that, at that thread count. This verdict is the "
+            f"<strong>{_esc(clean.label)}</strong> run's; any other run of the same protocol is "
+            "shown beneath it rather than averaged into it.</p>")
     return (note + '<div class="scroll"><table id="clean-fit-table">'
                    f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _clean_share(run: CleanBaselineMeasurement | None) -> str:
+    if run is None:
+        return MISSING
+    share = run.swap_in_share()
+    return MISSING if share is None else f"{share * 100:.2f}%"
+
+
+def _repeat_verdicts(model_key: str, clean: CleanBaseline,
+                     repeats: tuple[CleanBaseline, ...]
+                     ) -> list[tuple[str, str, CleanBaselineMeasurement | None]]:
+    """Return ``(label, verdict, run)`` for every repeat that measured ``model_key``."""
+    found = []
+    for repeat in repeats:
+        model = next((item for item in repeat.models if item.model_key == model_key), None)
+        if model is None:
+            continue
+        run = model.frozen(repeat.frozen_threads)
+        if run is None:
+            continue
+        _, verdict, _ = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
+                                           run.available_ram_gib)
+        found.append((repeat.label, verdict, run))
+    return found
+
+
+def _clean_repeat_table(clean: CleanBaseline, repeats: tuple[CleanBaseline, ...]) -> str:
+    """Return one row per run of the frozen profile, so a disagreement is data, not prose."""
+    if not repeats:
+        return ""
+    header = "".join(
+        f'<th scope="col">{_esc(title)}</th>'
+        for title in ("Run", "Model", "Peak RSS GiB", "Swap-in GiB", "Swap-in % of peak RSS",
+                      f"Fit verdict (frozen -t {clean.frozen_threads})"))
+    rows = []
+    for artifact in (clean,) + repeats:
+        for model in artifact.models:
+            run = model.frozen(artifact.frozen_threads)
+            if run is None:
+                continue
+            _, verdict, _ = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
+                                               run.available_ram_gib)
+            rows.append(
+                f'<tr data-run="{_esc(artifact.label)}" data-model="{_esc(model.model_key)}"'
+                f' data-verdict="{_esc(verdict)}">'
+                f'<td data-col="run">{_esc(artifact.label)}</td>'
+                f'<td data-col="model">{_esc(model.model_key)}</td>'
+                f'<td data-col="rss">{_clean_gib(run.peak_rss_gib)}</td>'
+                f'<td data-col="swap-in">{_clean_gib(run.swap_in_gib)}</td>'
+                f'<td data-col="share">{_clean_share(run)}</td>'
+                f'<td data-col="fit">{_clean_verdict_cell(verdict, "")}</td></tr>')
+    note = ('<p class="note">Every run of the frozen profile, primary and repeats, with the '
+            "figure each verdict turned on. Nothing here is averaged: two runs of the same "
+            "committed tool that disagree are two measurements, and the page shows both.</p>")
+    return (note + '<div class="scroll"><table id="clean-repeat-table">'
+                   f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
+
+
+def _disagreeing_models(clean: CleanBaseline, repeats: tuple[CleanBaseline, ...]
+                        ) -> list[tuple[str, str, CleanBaselineMeasurement,
+                                       list[tuple[str, str, CleanBaselineMeasurement | None]]]]:
+    """Return the models whose frozen-profile verdict is not the same across every run."""
+    found = []
+    for model in clean.models:
+        run = model.frozen(clean.frozen_threads)
+        if run is None:
+            continue
+        _, verdict, _ = score._fit_verdict(run.peak_rss_gib, run.swap_in_gib,
+                                          run.available_ram_gib)
+        others = _repeat_verdicts(model.model_key, clean, repeats)
+        if any(other_verdict != verdict for _, other_verdict, _ in others):
+            found.append((model.model_key, verdict, run, others))
+    return found
+
+
+def _clean_disagreement_note(clean: CleanBaseline, repeats: tuple[CleanBaseline, ...]) -> str:
+    """State verdict disagreements between runs as data, and only speculate when there is none.
+
+    With a repeat in hand, "a repeat could plausibly land on the other side" would understate
+    evidence the project already holds, so the observed figures are named instead.
+    """
+    parts = []
+    for model_key, verdict, run, others in _disagreeing_models(clean, repeats):
+        listed = "; ".join(f'<strong>{_esc(label)}</strong> recorded '
+                           f"{_clean_gib(other_run.swap_in_gib if other_run else None)} GiB "
+                           f"swap-in = {_clean_share(other_run)} of peak RSS \u21d2 "
+                           f"<strong>{_esc(other_verdict)}</strong>"
+                           for label, other_verdict, other_run in others)
+        parts.append(
+            "<p><strong>Two runs of the same committed runner disagree, so this verdict is "
+            f"not settled.</strong> <strong>{_esc(model_key)}</strong> at <code>-t "
+            f"{clean.frozen_threads}</code>: <code>{_esc(clean.label)}</code> recorded "
+            f"{_clean_gib(run.swap_in_gib)} GiB swap-in = {_clean_share(run)} of "
+            f"{_clean_gib(run.peak_rss_gib)} GiB peak RSS \u21d2 <strong>{_esc(verdict)}"
+            f"</strong>; {listed}. Both runs are in this repository. Neither is presented as "
+            "the answer, and the figures behind both are in the table above.</p>")
+    if parts:
+        return "\n".join(parts)
+    marginal = _marginal_rows(clean)
+    if not marginal:
+        return ""
+    listed = "; ".join(f"<strong>{_esc(key)}</strong> at <code>-t {run.threads}</code> "
+                       f"(swap-in {_clean_share(run)} of peak RSS)"
+                       for key, run in marginal)
+    return ("<p><strong>Marginal:</strong> "
+            f"{listed}. Swap-in on a single run is a small quantity, and this is within one "
+            f"percentage point of the {score.NEGLIGIBLE_SWAP_IN_FRACTION:.0%} limb, and this "
+            "protocol has not been repeated, so the verdict above is what this artifact "
+            "recorded rather than a claim that the model is stably over the line.</p>")
 
 
 def _marginal_rows(clean: CleanBaseline) -> list[tuple[str, CleanBaselineMeasurement]]:
@@ -754,30 +882,48 @@ def _clean_contrast(run: CleanBaselineMeasurement) -> str:
             "comparable groups - the audit lists that conflict.")
 
 
+def comparison_threads(clean: CleanBaseline) -> tuple[int | None, int | None]:
+    """Return the two thread counts the comparison table presents, in artifact order.
+
+    The columns are the artifact's own recorded thread counts, never the literal numbers 4
+    and 8 and never "the first two rows": a run taken with ``--threads 2 4 8`` must not have
+    its ``-t 2`` figure printed under a ``-t 4`` header, which is what asserting a measurement
+    at a thread count it was never taken at would be.
+    """
+    if len(clean.threads) < 2:
+        return (clean.threads[0] if clean.threads else None, None)
+    return clean.threads[0], clean.threads[1]
+
+
 def _clean_threads_table(clean: CleanBaseline) -> str:
-    """Return the ``-t 4`` against ``-t 8`` comparison for every model in the run."""
+    """Return the frozen profile against the alternate thread count, per model."""
+    first, second = comparison_threads(clean)
+    if first is None or second is None:
+        return ('<p class="note">This artifact records fewer than two thread counts, so there '
+                "is no thread comparison to show.</p>")
     header = "".join(
         f'<th scope="col">{_esc(title)}</th>'
-        for title in ("Model", "Decode -t 4 tok/s", "Decode -t 8 tok/s",
-                      "-t 4 advantage (decode)", "Prefill -t 4 tok/s", "Prefill -t 8 tok/s",
-                      "-t 4 advantage (prefill)"))
+        for title in ("Model", f"Decode -t {first} tok/s", f"Decode -t {second} tok/s",
+                      f"-t {first} advantage (decode)", f"Prefill -t {first} tok/s",
+                      f"Prefill -t {second} tok/s", f"-t {first} advantage (prefill)"))
     rows = []
     for model in clean.models:
-        four = model.measurements[0] if model.measurements else None
-        eight = model.measurements[1] if len(model.measurements) > 1 else None
+        left = model.frozen(first)
+        right = model.frozen(second)
         rows.append(
             f'<tr data-model="{_esc(model.model_key)}">'
             f'<td data-col="model">{_esc(model.model_key)}</td>'
-            f'<td data-col="decode4">{_clean_rate(None if four is None else four.decode_tokens_per_second)}</td>'
-            f'<td data-col="decode8">{_clean_rate(None if eight is None else eight.decode_tokens_per_second)}</td>'
-            f'<td data-col="decode-advantage">{_advantage(None if four is None else four.decode_tokens_per_second, None if eight is None else eight.decode_tokens_per_second)}</td>'
-            f'<td data-col="prefill4">{_clean_rate(None if four is None else four.prefill_tokens_per_second)}</td>'
-            f'<td data-col="prefill8">{_clean_rate(None if eight is None else eight.prefill_tokens_per_second)}</td>'
-            f'<td data-col="prefill-advantage">{_advantage(None if four is None else four.prefill_tokens_per_second, None if eight is None else eight.prefill_tokens_per_second)}</td>'
+            f'<td data-col="decode4">{_clean_rate(None if left is None else left.decode_tokens_per_second)}</td>'
+            f'<td data-col="decode8">{_clean_rate(None if right is None else right.decode_tokens_per_second)}</td>'
+            f'<td data-col="decode-advantage">{_advantage(None if left is None else left.decode_tokens_per_second, None if right is None else right.decode_tokens_per_second)}</td>'
+            f'<td data-col="prefill4">{_clean_rate(None if left is None else left.prefill_tokens_per_second)}</td>'
+            f'<td data-col="prefill8">{_clean_rate(None if right is None else right.prefill_tokens_per_second)}</td>'
+            f'<td data-col="prefill-advantage">{_advantage(None if left is None else left.prefill_tokens_per_second, None if right is None else right.prefill_tokens_per_second)}</td>'
             f"</tr>")
     note = ('<p class="note">Both columns are the same model, the same binary, the same '
-            "settings and the same repetition count; only the thread count differs. The "
-            "advantage column is <code>-t 4</code> divided by <code>-t 8</code>, so a positive "
+            "settings and the same repetition count; only the thread count differs, and each "
+            "column is selected by the thread count its own run records. The advantage column "
+            f"is <code>-t {first}</code> divided by <code>-t {second}</code>, so a positive "
             "figure means the frozen profile is <em>faster</em>.</p>")
     return (note + '<div class="scroll"><table id="clean-threads-table">'
                    f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>")
@@ -790,29 +936,38 @@ def _advantage(four: float | None, eight: float | None) -> str:
 
 
 def _clean_threads_finding(clean: CleanBaseline) -> str:
-    """State the ``-t 4`` finding, derived from the artifact rather than asserted."""
+    """State the thread-count finding, derived from the artifact rather than asserted."""
+    first, second = comparison_threads(clean)
+    if first is None or second is None:
+        return ('<p class="note">No model in this artifact carries two thread counts, so no '
+                "comparison can be stated here.</p>")
     decode, prefill = [], []
     for model in clean.models:
-        if len(model.measurements) < 2:
+        left, right = model.frozen(first), model.frozen(second)
+        if left is None or right is None:
             continue
-        four, eight = model.measurements[0], model.measurements[1]
-        if (four.decode_tokens_per_second is not None
-                and eight.decode_tokens_per_second is not None
-                and eight.decode_tokens_per_second > 0):
-            decode.append(100 * (four.decode_tokens_per_second
-                                 / eight.decode_tokens_per_second - 1))
-        if (four.prefill_tokens_per_second is not None
-                and eight.prefill_tokens_per_second is not None
-                and eight.prefill_tokens_per_second > 0):
-            prefill.append(100 * (four.prefill_tokens_per_second
-                                  / eight.prefill_tokens_per_second - 1))
+        if (left.decode_tokens_per_second is not None
+                and right.decode_tokens_per_second is not None
+                and right.decode_tokens_per_second > 0):
+            decode.append(100 * (left.decode_tokens_per_second
+                                 / right.decode_tokens_per_second - 1))
+        if (left.prefill_tokens_per_second is not None
+                and right.prefill_tokens_per_second is not None
+                and right.prefill_tokens_per_second > 0):
+            prefill.append(100 * (left.prefill_tokens_per_second
+                                  / right.prefill_tokens_per_second - 1))
     if not decode:
-        return ('<p class="note">No model in this artifact carries both thread counts, so no '
-                "comparison can be stated here.</p>")
+        return ('<p class="note">No model in this artifact carries both thread counts with a '
+                "decode rate, so no comparison can be stated here.</p>")
     wins = sum(1 for value in decode if value > 0)
-    return ('<p><strong><code>-t 4</code> beats <code>-t 8</code> on every model in this '
-            f"run</strong> \u2014 {wins} of {len(decode)} on decode, by "
-            f"{min(decode):+.0f}% to {max(decode):+.0f}%. This "
+    if wins == len(decode):
+        verdict = (f'<strong><code>-t {first}</code> beats <code>-t {second}</code> on every '
+                   "model in this run</strong>")
+    else:
+        verdict = (f'<strong><code>-t {first}</code> beats <code>-t {second}</code> on '
+                   f"{wins} of {len(decode)} models in this run</strong>")
+    return (f"<p>{verdict} \u2014 by "
+            f"{min(decode):+.0f}% to {max(decode):+.0f}% on decode. This "
             "<strong>contradicts the published figures</strong> for the same CPU family, which "
             "report roughly +13% decode for eight threads over four. The likely cause is this "
             "machine's <strong>15 W TDP</strong>: eight threads share one power budget and drop "
@@ -862,7 +1017,8 @@ def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
                   generated_at: str,
                   records: list[EvidenceRecord],
                   historical: list[HistoricalGroup] | None = None,
-                  clean_baseline: CleanBaseline | None = None
+                  clean_baseline: CleanBaseline | None = None,
+                  clean_repeats: tuple[CleanBaseline, ...] = ()
                   ) -> tuple[Path, Path, Path, Path]:
     """Write ``index.html``, ``scores.csv``, ``scores.json`` and ``audit.md``.
 
@@ -879,7 +1035,7 @@ def write_outputs(scores: list[score.ModelScore], groups: list[list[str]],
     json_path = output_dir / "scores.json"
     audit_path = output_dir / "audit.md"
     html_path.write_text(render_html(scores, groups, findings, generated_at, records,
-                                     historical, clean_baseline),
+                                     historical, clean_baseline, clean_repeats),
                          encoding="utf-8")
     ranks = score.competition_rank(scores)
     clusters = _clusters(groups)
@@ -1352,17 +1508,46 @@ def _dominated(item: score.ModelScore, points: list[score.ModelScore]) -> bool:
 
 
 def _pareto_shape(source: str) -> str:
-    """Map a speed source to its shape: circle, diamond, or a square when unknown.
+    """Map a speed source to its shape, or a square when the label is unrecognised.
 
-    An unlabelled source must not be drawn as a circle, because that is
-    indistinguishable from a ``llama-bench`` point and would mislabel the one point whose
-    provenance is least certain.
+    Every **registered** source needs its own shape, because a registered source drawn as the
+    fallback square is indistinguishable in the legend from an unlabelled point - the page
+    would label a real, traceable measurement "source unknown". Only a genuinely unrecognised
+    label falls through.
     """
     if source == SPEED_SOURCE_IN_RUN:
         return "diamond"
     if source == SPEED_SOURCE_LLAMA_BENCH:
         return "circle"
+    if source == SPEED_SOURCE_CLEAN_BASELINE:
+        return "triangle"
     return "square"
+
+
+def _triangle(x: float, y: float, radius: float = POINT_RADIUS) -> str:
+    return " ".join(f"{px:.2f},{py:.2f}"
+                    for px, py in ((x, y - radius), (x + radius, y + radius),
+                                   (x - radius, y + radius)))
+
+
+def _swatch(shape: str, x: float, y: float, css_class: str, extra: str = "",
+            title: str = "") -> str:
+    """Return one marker: a point on the plot or a key in the legend, by shape.
+
+    ``extra`` carries the point's data attributes and ``title`` its accessible description, so
+    every shape is drawn through one code path and a new source cannot be plottable but
+    un-drawable.
+    """
+    attributes = f'class="{css_class}"{extra}'
+    if shape == "diamond":
+        return f'<polygon {attributes} points="{_diamond(x, y)}">{title}</polygon>'
+    if shape == "triangle":
+        return f'<polygon {attributes} points="{_triangle(x, y)}">{title}</polygon>'
+    if shape == "square":
+        side = POINT_RADIUS * 1.8
+        return (f'<rect {attributes} x="{x - side / 2:.2f}" y="{y - side / 2:.2f}" '
+                f'width="{side}" height="{side}">{title}</rect>')
+    return f'<circle {attributes} cx="{x:.2f}" cy="{y:.2f}" r="{POINT_RADIUS}">{title}</circle>'
 
 
 def _diamond(x: float, y: float, radius: float = POINT_RADIUS) -> str:

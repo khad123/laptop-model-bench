@@ -69,6 +69,9 @@ _APP_PROTOCOL = "app-generation"
 #: one, carries its own ``comparable_group`` and is never merged with Standard-100.
 CLEAN_BASELINE = "clean-baseline"
 CLEAN_BASELINE_VERSION = "clean-baseline-20261015"
+#: A repeat run of the same committed runner is written beside the primary artifact as
+#: ``<protocol dir>/repeat-<date>/``; the prefix is the convention that finds it.
+CLEAN_BASELINE_REPEAT_PREFIX = "repeat-"
 _CLEAN_RUN = f"{CLEAN_BASELINE_VERSION}/run.json"
 _CLEAN_MEASUREMENTS = f"{CLEAN_BASELINE_VERSION}/measurements.json"
 _CLEAN_DEFAULT_FROZEN_THREADS = 4
@@ -203,9 +206,11 @@ class CleanBaseline:
 
     ``comparable_group`` is this protocol's identity, distinct from ``standard-100-v1``, and
     nothing here is ever merged with the Standard-100 records. The page renders this protocol
-    beside Standard-100 rather than inside it.
+    beside Standard-100 rather than inside it. ``label`` names the artifact directory, so the
+    primary run and each repeat are distinguishable in the rendered output.
     """
 
+    label: str
     protocol: str
     protocol_version: str
     comparable_group: str
@@ -488,16 +493,48 @@ def load_clean_baseline(root: Path, cache_paths: dict[str, str]) -> list[Evidenc
     return records
 
 
+def clean_baseline_dir(root: Path) -> Path:
+    """Return the directory holding this protocol's primary artifact."""
+    return Path(root) / _RESULTS / CLEAN_BASELINE_VERSION
+
+
 def load_clean_baseline_artifact(root: Path) -> CleanBaseline | None:
-    """Return the parsed clean-baseline artifact, or ``None`` when it is absent.
+    """Return the parsed **primary** clean-baseline artifact, or ``None`` when it is absent.
 
     Both ``run.json`` (provenance and settings) and ``measurements.json`` (the runs) must be
     readable and carry runs; anything else yields ``None`` so the page states the protocol was
     not supplied rather than rendering a silent blank or an empty table.
     """
-    results = Path(root) / _RESULTS
-    run_path = results / _CLEAN_RUN
-    measurements_path = results / _CLEAN_MEASUREMENTS
+    return load_clean_artifact_dir(clean_baseline_dir(root), CLEAN_BASELINE_VERSION)
+
+
+def load_clean_repeats(root: Path) -> tuple[CleanBaseline, ...]:
+    """Return the protocol's **repeat** runs, ordered by directory name.
+
+    A repeat is a second run of the same committed runner, written by pointing its ``--out``
+    at ``<protocol dir>/repeat-<date>``; it is the same schema and the same protocol, so it is
+    the same ``comparable_group``. Repeats are deliberately **not** fed to
+    ``build_evidence_store``: the store holds one run per ``(model, metric)`` for the frozen
+    profile, and a second record in the same group would leave ``score._sole_record`` picking
+    positionally. They are rendered beside the primary run instead, because a quantity that
+    moved between two runs of the same tool is exactly what a reader must be able to see.
+    """
+    base = clean_baseline_dir(root)
+    if not base.is_dir():
+        return ()
+    found = []
+    for child in sorted(base.glob(f"{CLEAN_BASELINE_REPEAT_PREFIX}*")):
+        if child.is_dir():
+            artifact = load_clean_artifact_dir(child, child.name)
+            if artifact is not None:
+                found.append(artifact)
+    return tuple(found)
+
+
+def load_clean_artifact_dir(directory: Path, label: str) -> CleanBaseline | None:
+    """Return one clean-baseline artifact directory parsed, or ``None`` when unreadable."""
+    run_path = Path(directory) / "run.json"
+    measurements_path = Path(directory) / "measurements.json"
     run = _read_json(run_path)
     measurements = _read_json(measurements_path)
     rows = measurements.get("runs")
@@ -512,6 +549,7 @@ def load_clean_baseline_artifact(root: Path) -> CleanBaseline | None:
     display = tuple((name, _display_setting(settings.get(name))) for name in listable
                     if name in settings)
     return CleanBaseline(
+        label=label,
         protocol=str(run.get("protocol") or CLEAN_BASELINE),
         protocol_version=str(run.get("protocol_version") or CLEAN_BASELINE_VERSION),
         comparable_group=str(run.get("comparable_group") or CLEAN_BASELINE_VERSION),
