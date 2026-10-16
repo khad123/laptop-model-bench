@@ -186,6 +186,9 @@ def plan_lines(
     resolution_input = {suite: counts[suite] for suite in counts}
     categories = manifest.BFCL_AST_CATEGORIES
     ast_count = counts.get("bfcl", 0) - strata.get("bfcl", {}).get(manifest.BFCL_IRRELEVANCE, 0)
+    if "bfcl" in counts:
+        # the pooled-AST figure is the six categories, not the AST total plus irrelevance (§7)
+        resolution_input["bfcl"] = ast_count
     if ast_count >= len(categories):
         resolution_input["bfcl_category"] = ast_count // len(categories)
     resolution = resolution_table(resolution_input)
@@ -273,6 +276,13 @@ def project_sweep(
             continue
         rate = float(entry[0])
         seconds = _projected_seconds(costs, counts, rate, pilot_decode)
+        if seconds is None:
+            # nothing could be costed (a missing pilot token rate, or no measured tokens at all):
+            # the model is unestimated, never reported as a measured zero
+            unestimated.append(name)
+            models.append({"model_file": name, "estimated": False, "seconds": None,
+                           "decode_tokens_per_second": rate, "rate_source": entry[1]})
+            continue
         estimable.append(seconds)
         models.append({"model_file": name, "estimated": True, "seconds": seconds,
                        "decode_tokens_per_second": rate, "rate_source": entry[1]})
@@ -295,11 +305,17 @@ def _projected_seconds(
     counts: dict[str, int],
     decode_rate: float,
     pilot_decode: float | None,
-) -> float:
-    """Return one model's projected seconds over every suite with a measured token cost."""
+) -> float | None:
+    """Return one model's projected seconds, or ``None`` when no suite could be costed.
+
+    ``None`` -- never ``0.0`` -- when the decode rate is unusable or no suite carries both a
+    measured token cost and a scalable prefill rate: missing data must not be read as a measured
+    zero-second model.
+    """
     if decode_rate <= 0:
-        return 0.0
+        return None
     seconds = 0.0
+    contributed = False
     for suite in sorted(costs):
         cost = costs[suite]
         n = _suite_n(counts, suite)
@@ -311,7 +327,8 @@ def _projected_seconds(
         if prefill is None or prefill <= 0:
             continue
         seconds += n * (prompt / prefill + completion / decode_rate)
-    return round(seconds, 3)
+        contributed = True
+    return round(seconds, 3) if contributed else None
 
 
 def _scaled_prefill(

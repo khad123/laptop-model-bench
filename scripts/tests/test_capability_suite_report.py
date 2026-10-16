@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
@@ -173,6 +174,21 @@ class PlanLineTests(unittest.TestCase):
             self.assertIn(token, lines)
         self.assertIn(str(report.resolution_table({"ifeval": 3})["ifeval"]), lines)
 
+    def test_the_plan_feeds_the_ast_only_total_to_the_bfcl_resolution(self):
+        # §7's pooled-AST n is the six categories, not the AST total plus irrelevance: the plan
+        # must print 8.9 for a 120-AST freeze and 21.9 per category at n=20
+        tasks = []
+        for index in range(120):
+            tasks.append({"id": f"bfcl:simple:{index}", "suite": "bfcl", "stratum": "simple",
+                          "output_token_cap": 256})
+        for index in range(24):
+            tasks.append({"id": f"bfcl:irrelevance:{index}", "suite": "bfcl",
+                          "stratum": "irrelevance", "output_token_cap": 256})
+        lines = "\n".join(self._lines(tasks=tasks))
+        self.assertIn("n[bfcl]: 144", lines)
+        self.assertIn("resolution[bfcl]: 8.9", lines)
+        self.assertIn("resolution[bfcl_category]: 21.9", lines)
+
     def test_the_plan_prints_the_token_budget_from_the_tasks(self):
         lines = "\n".join(self._lines())
         # the cap comes from each task, never a literal: 3 ifeval * 512, 2 mmlu_pro * 64
@@ -230,12 +246,17 @@ class LegacyRateTests(unittest.TestCase):
              [{"generation_tokens_per_second": 23.0}] * 60},
             {"model": "only-standard", "tasks":
              [{"generation_tokens_per_second": 7.0}] * 60},
+            # Both of these carry a model.json and a numeric median, so the only thing that can
+            # exclude them is the ≥50-numeric-values floor (they are discriminating fixtures).
             {"model": "thin", "tasks": [{"generation_tokens_per_second": 9.0}] * 10},
+            {"model": "minicpm5-2b", "tasks": [{"generation_tokens_per_second": 11.0}] * 10},
         ]
         (new / "summary.json").write_text(json.dumps({"model_summaries": summaries}),
                                           encoding="utf-8")
         for slug, model_file in (("minicpm5-1b", "MiniCPM5-1B-Q4_K_M.gguf"),
-                                 ("only-standard", "Only-Standard-100-Q4_K_M.gguf")):
+                                 ("only-standard", "Only-Standard-100-Q4_K_M.gguf"),
+                                 ("thin", "Thin-Q4_K_M.gguf"),
+                                 ("minicpm5-2b", "MiniCPM5-2B-Q8_0.gguf")):
             directory = new / slug
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "model.json").write_text(json.dumps({"model_file": model_file}),
@@ -249,6 +270,10 @@ class LegacyRateTests(unittest.TestCase):
 
     def test_a_model_with_no_recorded_rate_is_absent_from_the_table(self):
         rates = report.legacy_decode_rates(self.results)
+        # the fixture supplies a model.json and ten numeric rates for this name, so only the
+        # ≥50-value floor can keep it out: delete the floor and this assertion goes red
+        self.assertTrue((self.results / "standard-100-v1" / "fleet-20261001" / "minicpm5-2b"
+                         / "model.json").is_file())
         self.assertNotIn("MiniCPM5-2B-Q8_0.gguf", rates)
 
     def test_a_rate_is_reported_with_its_source_artifact(self):
@@ -265,7 +290,17 @@ class LegacyRateTests(unittest.TestCase):
 
     def test_a_run_with_fewer_than_fifty_numeric_rates_is_not_a_source(self):
         rates = report.legacy_decode_rates(self.results)
+        self.assertTrue((self.results / "standard-100-v1" / "fleet-20261001" / "thin"
+                         / "model.json").is_file())
         self.assertNotIn("Thin-Q4_K_M.gguf", rates)
+
+    def test_the_fifty_rate_floor_is_what_excludes_a_thin_run(self):
+        # the discriminating half of the assertion above: lower the floor and the same fixture
+        # becomes a source, so removing the rule cannot go unnoticed
+        with mock.patch.object(report, "MIN_LEGACY_RATES", 10):
+            rates = report.legacy_decode_rates(self.results)
+        self.assertIn("Thin-Q4_K_M.gguf", rates)
+        self.assertIn("MiniCPM5-2B-Q8_0.gguf", rates)
 
     def test_the_newest_standard_100_run_wins(self):
         rates = report.legacy_decode_rates(self.root)
@@ -378,6 +413,27 @@ class ProjectionTests(unittest.TestCase):
         first = report.project_sweep(self.items_by_model, self.rates, self.counts)
         second = report.project_sweep(self.items_by_model, self.rates, self.counts)
         self.assertEqual(first, second)
+
+    def test_a_model_with_a_rate_but_no_costable_tokens_is_unestimated_not_zero(self):
+        # the pilot never measured ``prompt_tokens_per_second``, so the prefill term cannot be
+        # scaled: the model is unestimated, never reported as a measured zero
+        items = {"Model-A-Q4_K_M.gguf": [_item_record(
+            "ifeval", prompt_tokens=10, completion_tokens=10,
+            generation_tokens_per_second=5.0)]}
+        projected = report.project_sweep(items, {"Model-A-Q4_K_M.gguf": (5.0, "src")},
+                                         {"ifeval": 10})
+        self.assertEqual(projected["unestimated"], ["Model-A-Q4_K_M.gguf"])
+        self.assertIsNone(projected["seconds_min"])
+        self.assertIsNone(projected["seconds_max"])
+        self.assertIsNone(projected["total_seconds"])
+
+    def test_the_range_is_absent_when_nothing_could_be_costed(self):
+        items = {"Model-A-Q4_K_M.gguf": [_item_record("ifeval")]}
+        projected = report.project_sweep(items, {"Model-A-Q4_K_M.gguf": (5.0, "src")},
+                                         {"ifeval": 10})
+        estimated = [entry for entry in projected["models"] if entry["estimated"]]
+        self.assertEqual(estimated, [])
+        self.assertIsNone(projected["total_seconds"])
 
 
 if __name__ == "__main__":

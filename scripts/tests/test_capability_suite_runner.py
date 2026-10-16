@@ -581,7 +581,7 @@ class IdentityTests(RunnerTestCase):
         suite_digest, settings_fp, recorded = mint.call_args[0]
         self.assertEqual(
             suite_digest,
-            manifest.suite_digest(manifest.effective_manifest(self.frozen, self.counts)),
+            manifest.suite_digest(manifest.subsample_manifest(self.frozen, self.counts)),
         )
         self.assertEqual(settings_fp, checkpoint.settings_fingerprint(self.settings))
         self.assertEqual(recorded, [])
@@ -598,8 +598,9 @@ class IdentityTests(RunnerTestCase):
         self.assertEqual(mint.call_count, 1)
 
     def test_the_run_id_changes_when_the_item_counts_change(self):
-        small = dict(self.counts)
-        large = {"ifeval": 3, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1}
+        # a count that actually shrinks a suite's draw, so the two runs measure different item sets
+        small = {"ifeval": 1, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1}
+        large = dict(self.counts)
         first, _, _ = self._sweep(
             self.model_paths[:1], results_root=self.tmp / "r1",
             settings={**self.settings, "counts": small}, counts=small)
@@ -607,6 +608,7 @@ class IdentityTests(RunnerTestCase):
             self.model_paths[:1], results_root=self.tmp / "r2",
             settings={**self.settings, "counts": large}, counts=large)
         self.assertNotEqual(first["run_id"], second["run_id"])
+        self.assertNotEqual(first["suite_digest"], second["suite_digest"])
 
     def test_a_settings_change_mints_a_new_run(self):
         first, _, _ = self._sweep(self.model_paths[:1])
@@ -720,12 +722,29 @@ class PreflightTests(RunnerTestCase):
 
     def test_the_runner_is_invocable_as_a_script(self):
         # Task 8's documented command is ``python3 scripts/capability_suite/runner.py``: the
-        # module must bootstrap its own package path and refuse cleanly with no frozen items.
+        # module must bootstrap its own package path. ``--help`` is deterministic and does not
+        # depend on whether the frozen tree exists yet.
         script = SCRIPTS / "capability_suite" / "runner.py"
-        completed = subprocess.run([sys.executable, str(script), "--dry-run", "--all"],
+        completed = subprocess.run([sys.executable, str(script), "--help"],
                                    capture_output=True, text=True, cwd=str(self.tmp))
-        self.assertEqual(completed.returncode, 2, completed.stderr)
-        self.assertIn("fetch_capability_suite_data.py --download", completed.stderr)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("usage", completed.stdout.lower())
+
+    def test_the_absent_frozen_items_refusal_names_the_fetch_command(self):
+        # driven by an explicitly absent path, so it is deterministic once the real tree exists
+        absent = self.tmp / "absent"
+        patches = self._base_patches(_FakeEngine(), [_meminfo(8.0)])
+        patches.append(mock.patch.object(runner.manifest, "MANIFEST_PATH",
+                                         absent / "manifest.json"))
+        patches.append(mock.patch.object(runner.manifest, "ITEMS_PATH", absent / "items.jsonl"))
+        patches.append(mock.patch.object(runner, "discover_models",
+                                         mock.Mock(return_value=tuple(self.model_paths[:1]))))
+        self._apply(patches)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = runner.main(["--dry-run", "--all", "--results-root", str(self.results_root)])
+        self.assertEqual(code, 2)
+        self.assertIn("fetch_capability_suite_data.py --download", err.getvalue())
 
 
 class ProvenanceTests(RunnerTestCase):
@@ -875,6 +894,106 @@ class SamplingOverrideTests(RunnerTestCase):
                     patches=[mock.patch.object(runner, "effective_settings",
                                                lambda path, base: dict(base))],
                 )
+
+class SubsampleIntegrationTests(RunnerTestCase):
+    """R72: a shrunk count runs only the drawn tasks, and the plan prints the drawn counts."""
+
+    def _small(self):
+        counts = {"ifeval": 1, "mmlu_pro": 5, "bfcl": 1, "bfcl_irrelevance": 1}
+        return counts, {**self.settings, "counts": counts}
+
+    def test_a_shrunk_count_run_builds_only_the_drawn_tasks(self):
+        counts, settings = self._small()
+        result, engine_fake, lines = self._sweep(
+            self.model_paths[:1], counts=counts, settings=settings)
+        tasks = engine_fake.calls[0]["tasks"]
+        # ifeval draws 1 of its frozen 2; mmlu_pro's count exceeds its single frozen item
+        self.assertEqual(len(tasks), 4)
+        self.assertEqual(sorted(task["suite"] for task in tasks),
+                         ["bfcl", "bfcl", "ifeval", "mmlu_pro"])
+        self.assertIn("n[ifeval]: 1", "\n".join(lines))
+
+    def test_the_run_manifest_records_the_drawn_counts_not_the_requested_ones(self):
+        counts, settings = self._small()
+        result, _, _ = self._sweep(self.model_paths[:1], counts=counts, settings=settings)
+        payload = json.loads(
+            (self._protocol() / identity.RUNS_DIR / result["run_id"] / "manifest.json")
+            .read_text(encoding="utf-8"))
+        self.assertEqual(payload["counts"],
+                         {"ifeval": 1, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1})
+        self.assertEqual(payload["settings"]["counts"], counts)
+
+    def test_the_digest_is_computed_from_the_same_item_set_the_tasks_came_from(self):
+        counts, settings = self._small()
+        result, engine_fake, _ = self._sweep(
+            self.model_paths[:1], counts=counts, settings=settings)
+        subsampled = manifest.subsample_manifest(self.frozen, counts)
+        self.assertEqual(result["suite_digest"], manifest.suite_digest(subsampled))
+        drawn = {item["id"] for item in subsampled["items"]}
+        self.assertEqual({task["id"] for task in engine_fake.calls[0]["tasks"]}, drawn)
+
+
+class EmptyModelSetTests(RunnerTestCase):
+    def test_an_empty_sweep_is_a_refusal_that_writes_nothing(self):
+        self._apply(self._base_patches(_FakeEngine(), [_meminfo(8.0)]))
+        with self.assertRaises(run_clean_baseline.RunError):
+            runner.run_sweep([], self.frozen, self.settings, self.counts, self.results_root,
+                             resume=False, progress=lambda message: None)
+        self.assertFalse(self.results_root.exists())
+
+    def test_main_over_zero_models_exits_two_and_writes_no_primary_run_id(self):
+        patches = self._base_patches(_FakeEngine(), [_meminfo(8.0)])
+        patches.append(mock.patch.object(runner, "discover_models", mock.Mock(return_value=())))
+        self._apply(patches)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = runner.main(["--all", "--results-root", str(self.results_root)])
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertFalse(self.results_root.exists())
+        self.assertFalse((self._protocol() / identity.PROTOCOL_MANIFEST).exists())
+
+
+class PerModelFilesystemTests(RunnerTestCase):
+    def test_a_missing_model_file_is_recorded_and_the_sweep_continues(self):
+        original = external.sha256_file
+
+        def fake(path):
+            if Path(path).name == "Model-A-Q4_K_M.gguf":
+                raise FileNotFoundError(str(path))
+            return original(path)
+
+        result, engine_fake, _ = self._sweep(
+            self.model_paths[:2],
+            patches=[mock.patch.object(runner.external, "sha256_file", side_effect=fake)])
+        self.assertEqual(result["models"][0]["status"], "failed")
+        self.assertIn("Model-A-Q4_K_M.gguf", result["models"][0]["error"])
+        self.assertEqual([call["model"].name for call in engine_fake.calls],
+                         ["Model-B-Q4_K_M.gguf"])
+
+    def test_an_unwritable_model_directory_is_recorded_and_the_sweep_continues(self):
+        real = checkpoint.resume_or_create
+
+        def fake(path, expected, *, what):
+            if what == external.model_id(self.model_paths[0]):
+                raise PermissionError("read-only file system")
+            return real(path, expected, what=what)
+
+        result, engine_fake, _ = self._sweep(
+            self.model_paths[:2],
+            patches=[mock.patch.object(runner.checkpoint, "resume_or_create",
+                                       side_effect=fake)])
+        self.assertEqual(result["models"][0]["status"], "failed")
+        self.assertIn("read-only file system", result["models"][0]["error"])
+        self.assertEqual([call["model"].name for call in engine_fake.calls],
+                         ["Model-B-Q4_K_M.gguf"])
+
+    def test_a_mismatched_resume_stays_a_refusal_to_start(self):
+        with mock.patch.object(runner.checkpoint, "resume_or_create",
+                               mock.Mock(side_effect=ValueError(
+                                   "Cannot resume m: manifest_digest differs from the saved run"))):
+            with self.assertRaises(ValueError):
+                self._sweep(self.model_paths[:1])
+
 
 class ExitCodeTests(RunnerTestCase):
     def _main(self, engine_fake, meminfo, argv_extra=()):

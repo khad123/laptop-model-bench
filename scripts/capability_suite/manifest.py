@@ -131,6 +131,7 @@ __all__ = [
     "select_items",
     "select_items_with_counts",
     "selection_key",
+    "subsample_manifest",
     "suite_digest",
     "validate_manifest",
 ]
@@ -531,6 +532,156 @@ def effective_manifest(manifest: dict[str, Any], counts: dict[str, int] | None =
             raise ValueError("Overridden counts must be a mapping of suite names to counts")
         effective["suite_counts"] = copy.deepcopy(counts)
     return effective
+
+
+def subsample_manifest(manifest: dict[str, Any], counts: dict[str, int]) -> dict[str, Any]:
+    """Return the manifest a run measures, its items re-drawn from the frozen set to ``counts``.
+
+    R72: :func:`effective_manifest` overrides the *counts*, but the frozen ``items.jsonl`` still
+    holds every item selected at freeze time, so a run at ten IFEval items would otherwise execute
+    all sixty while its manifest claimed ten -- an artifact that contradicts itself. This re-draws
+    each suite's items **from the manifest's own frozen items**: the items are grouped by the
+    stratum that already holds them, the manifest's own relative order within a stratum is kept, and
+    one item per stratum is dealt per round over the strata in ascending name order until the count
+    is reached or every stratum is dry. A dry stratum is skipped for that round, never an error.
+
+    BFCL is two counts: its AST strata draw to ``counts["bfcl"]`` and the irrelevance stratum draws
+    to ``counts["bfcl_irrelevance"]`` separately, mirroring :func:`allocate`. A count absent from
+    ``counts`` leaves that group's frozen draw untouched. ``suite_counts``, ``task_counts`` and
+    ``selection.allocation`` record the counts **actually drawn**, so the manifest never claims a
+    count it did not achieve. The items list is the drawn subset, each item keeping its recorded
+    ``id``, ``stratum`` and ``payload_sha256`` -- no hash is recomputed.
+
+    ``manifest_sha256`` is deliberately left alone: a subsampled run is a different protocol from
+    the file it read, exactly as :func:`effective_manifest` establishes, and the run records
+    ``manifest_digest``/``suite_digest`` of this value instead. When every group's count equals or
+    exceeds its frozen draw, the frozen set is returned unchanged, so a sweep at the frozen counts is
+    byte-for-byte the file.
+    """
+    if not isinstance(counts, dict):
+        raise ValueError("Overridden counts must be a mapping of suite names to counts")
+    for name, count in counts.items():
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ValueError(f"counts[{name!r}] must be a non-negative integer")
+
+    items = manifest.get("items")
+    if not isinstance(items, list):
+        raise ValueError("Manifest records no item list")
+    by_suite: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Manifest items must be JSON objects")
+        suite = item.get("suite")
+        stratum = item.get("stratum")
+        if not isinstance(suite, str) or not suite or not isinstance(stratum, str) or not stratum:
+            raise ValueError("Manifest items must record a suite and a stratum")
+        by_suite.setdefault(suite, {}).setdefault(stratum, []).append(item)
+
+    groups: list[tuple[str, str, list[str]]] = []
+    for suite in sorted(by_suite):
+        strata = sorted(by_suite[suite])
+        if suite == "bfcl":
+            ast_strata = [stratum for stratum in strata if stratum != BFCL_IRRELEVANCE]
+            if ast_strata:
+                groups.append(("bfcl", suite, ast_strata))
+            if BFCL_IRRELEVANCE in by_suite[suite]:
+                groups.append(("bfcl_irrelevance", suite, [BFCL_IRRELEVANCE]))
+        else:
+            groups.append((suite, suite, strata))
+
+    frozen_sizes = {
+        key: sum(len(by_suite[suite][stratum]) for stratum in strata)
+        for key, suite, strata in groups
+    }
+    if all(key not in counts or counts[key] >= frozen_sizes[key] for key, _, _ in groups):
+        return copy.deepcopy(manifest)
+
+    drawn_ids: set[str] = set()
+    for key, suite, strata in groups:
+        target = counts.get(key)
+        if target is None:
+            chosen = [item for stratum in strata for item in by_suite[suite][stratum]]
+        else:
+            chosen = _deal_round_robin(strata, by_suite[suite], target)
+        for item in chosen:
+            drawn_ids.add(item["id"])
+
+    kept = [item for item in items if item["id"] in drawn_ids]
+    task_counts, stratum_counts = _kept_counts(kept)
+
+    recorded_task_counts = {suite: 0 for suite in (manifest.get("task_counts") or {})}
+    recorded_task_counts.update(task_counts)
+
+    original_allocation = (manifest.get("selection") or {}).get("allocation") or {}
+    allocation: dict[str, dict[str, int]] = {}
+    for suite in original_allocation:
+        allocation[suite] = {
+            stratum: stratum_counts.get(suite, {}).get(stratum, 0)
+            for stratum in original_allocation[suite]
+        }
+    for suite in stratum_counts:
+        allocation.setdefault(suite, {
+            stratum: stratum_counts[suite][stratum]
+            for stratum in sorted(stratum_counts[suite])
+        })
+
+    suite_counts = dict(manifest.get("suite_counts") or {})
+    for key, suite, strata in groups:
+        if key in suite_counts:
+            suite_counts[key] = sum(
+                stratum_counts.get(suite, {}).get(stratum, 0) for stratum in strata
+            )
+
+    effective = copy.deepcopy(manifest)
+    effective["items"] = kept
+    effective["suite_counts"] = suite_counts
+    effective["task_counts"] = recorded_task_counts
+    selection = dict(effective.get("selection") or {})
+    selection["allocation"] = allocation
+    effective["selection"] = selection
+    return effective
+
+
+def _deal_round_robin(
+    strata: list[str], by_stratum: dict[str, list[dict[str, Any]]], target: int
+) -> list[dict[str, Any]]:
+    """Deal one item per stratum per round in ascending name order until ``target`` is drawn.
+
+    A stratum whose pool is exhausted is skipped for that round, never an error; the deal stops when
+    every stratum is dry, so a count larger than the frozen set simply draws the frozen set.
+    """
+    drawn: list[dict[str, Any]] = []
+    cursors = {stratum: 0 for stratum in strata}
+    while len(drawn) < target:
+        progressed = False
+        for stratum in strata:
+            if len(drawn) >= target:
+                break
+            pool = by_stratum[stratum]
+            index = cursors[stratum]
+            if index >= len(pool):
+                continue
+            drawn.append(pool[index])
+            cursors[stratum] = index + 1
+            progressed = True
+        if not progressed:
+            break
+    return drawn
+
+
+def _kept_counts(
+    items: list[dict[str, Any]]
+) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+    """Return ``(per-suite counts, per-suite per-stratum counts)`` over the kept items."""
+    task_counts: dict[str, int] = {}
+    stratum_counts: dict[str, dict[str, int]] = {}
+    for item in items:
+        suite = item["suite"]
+        stratum = item["stratum"]
+        task_counts[suite] = task_counts.get(suite, 0) + 1
+        stratum_counts.setdefault(suite, {})
+        stratum_counts[suite][stratum] = stratum_counts[suite].get(stratum, 0) + 1
+    return task_counts, stratum_counts
 
 
 def resolution_pp(n: int, p: float = 0.5, z: float = 1.96) -> float | None:

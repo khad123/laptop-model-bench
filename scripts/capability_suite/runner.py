@@ -291,7 +291,9 @@ def preflight(
             "`python3 scripts/fetch_capability_suite_data.py --download` first"
         )
     manifest.validate_manifest(manifest_payload)
-    tasks = data.materialize_tasks(manifest_payload, items_path)
+    settings = dict(settings or {})
+    subsampled = manifest.subsample_manifest(manifest_payload, settings.get("counts") or {})
+    tasks = _materialize_tasks(subsampled, manifest_payload, items_path)
 
     meminfo = telemetry.read_meminfo()
     available = available_gib(meminfo)
@@ -315,12 +317,11 @@ def preflight(
         )
 
     settings = dict(settings or {})
-    effective = manifest.effective_manifest(manifest_payload, settings.get("counts"))
     run_id = run_id if run_id is not None else run_json_path.parent.name
     results_root = run_json_path.parents[3] if len(run_json_path.parents) > 3 else run_json_path.parent
     progress(f"results root: {results_root}")
     progress(f"run directory: {run_json_path.parent}")
-    for line in report.plan_lines(effective, tasks, tuple(models), settings, run_id,
+    for line in report.plan_lines(subsampled, tasks, tuple(models), settings, run_id,
                                   disk_free_bytes, available):
         progress(line)
     return {
@@ -350,15 +351,24 @@ def run_sweep(
     """
     models = [Path(path) for path in models]
     results_root = Path(results_root)
-    if isinstance(settings.get("counts"), dict) and dict(settings["counts"]) != {
-            name: counts[name] for name in counts}:
-        raise ValueError("settings['counts'] disagrees with the run's counts")
+    if not models:
+        raise RunError(
+            "no models were selected, so there is nothing to measure; name one with --models or "
+            "check that the hub holds a non-mmproj *.gguf"
+        )
+    settings = dict(settings)
+    requested = {name: counts[name] for name in counts}
+    if isinstance(settings.get("counts"), dict):
+        if dict(settings["counts"]) != requested:
+            raise ValueError("settings['counts'] disagrees with the run's counts")
+    else:
+        settings["counts"] = requested
 
     protocol = protocol_dir(results_root)
-    effective = manifest.effective_manifest(manifest_payload, counts)
-    suite_digest = manifest.suite_digest(effective)
-    comparable_group = manifest.comparable_group(effective)
-    manifest_digest = manifest.manifest_digest(effective)
+    subsampled = manifest.subsample_manifest(manifest_payload, counts)
+    suite_digest = manifest.suite_digest(subsampled)
+    comparable_group = manifest.comparable_group(subsampled)
+    manifest_digest = manifest.manifest_digest(subsampled)
     settings_fingerprint = checkpoint.settings_fingerprint(settings)
     run_id = resolve_run_id(protocol, suite_digest, settings_fingerprint, resume=resume)
 
@@ -381,7 +391,8 @@ def run_sweep(
         "settings": settings,
         "settings_fingerprint": settings_fingerprint,
         "models": merge_provenance(_load_json(run_dir / checkpoint.RUN_MANIFEST_NAME).get("models") or [], entries),
-        "counts": {name: counts[name] for name in sorted(counts)},
+        # the counts actually drawn (never a requested count the frozen set could not supply)
+        "counts": _drawn_counts(subsampled),
         "started_at": started_at,
     })
     _write_protocol_manifest(protocol, run_id, entries)
@@ -419,8 +430,19 @@ def run_sweep(
 
         model_key = external.model_id(model)
         model_dir = run_dir / model_key
-        model_dir.mkdir(parents=True, exist_ok=True)
-        digest = external.sha256_file(model)
+        try:
+            model_dir.mkdir(parents=True, exist_ok=True)
+            digest = external.sha256_file(model)
+        except OSError as exc:
+            # a model moved or a cache pruned mid-sweep aborts *this model*, never the sweep
+            message = f"filesystem error for {model.name}: {exc}"
+            blocks.append(_block(model, "failed", error=message, run_id=run_id))
+            progress(f"[{model.name}] {message}")
+            _write_run_json(run_json_path, run_id, suite_digest, comparable_group,
+                            settings_fingerprint, entries, refusals, readings,
+                            RUN_INCOMPLETE_STATUS, started_at)
+            continue
+
         model_settings = effective_settings(model, settings)
         model_fingerprint = checkpoint.settings_fingerprint(model_settings)
         expected = {
@@ -455,17 +477,25 @@ def run_sweep(
             settings_fingerprint=model_fingerprint,
         )
         checkpoint_path = model_dir / checkpoint.CHECKPOINT_NAME
-        checkpoint.repair_truncated_tail(checkpoint_path)
-        checkpoint.resume_or_create(model_dir / checkpoint.MODEL_JSON_NAME, expected,
-                                    what=model_key)
         try:
+            checkpoint.repair_truncated_tail(checkpoint_path)
+            checkpoint.resume_or_create(model_dir / checkpoint.MODEL_JSON_NAME, expected,
+                                        what=model_key)
             block = engine.run_one_model(
                 model, tasks, model_dir, model_settings, key, run_id,
                 consecutive_failure_limit=settings.get("consecutive_failures",
                                                        DEFAULT_CONSECUTIVE_FAILURES),
                 progress=progress,
             )
-        except Exception as exc:  # a hard failure is recorded, never allowed to drop the model
+        except ValueError:
+            # a mismatched resume is a refusal to start, never downgraded to a per-model failure
+            raise
+        except OSError as exc:
+            block = _block(model, "failed", error=f"filesystem error for {model.name}: {exc}",
+                           run_id=run_id)
+            progress(f"[{model.name}] filesystem error: {exc}")
+        except Exception as exc:
+            # a hard failure is recorded, never allowed to drop the model
             block = _block(model, "failed", error=str(exc), run_id=run_id)
             progress(f"[{model.name}] model failed: {exc}")
         block = dict(block)
@@ -545,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return _run(args)
-    except (RunError, FileExistsError, ValueError) as exc:
+    except (RunError, FileExistsError, ValueError, OSError) as exc:
         print(f"Refusing to run: {exc}", file=sys.stderr)
         return 2
 
@@ -561,6 +591,12 @@ def _run(args: argparse.Namespace) -> int:
     counts = _counts_from_args(args, frozen)
     settings = build_settings(args, counts)
     models = choose_models(args.models, args.all, discover_models())
+    if not models:
+        # an empty model set is a refusal to start: it must never record a primary run id
+        raise RunError(
+            "no models were selected, so there is nothing to measure; name one with --models or "
+            "check that the hub holds a non-mmproj *.gguf"
+        )
 
     results_root = Path(args.results_root)
     protocol = protocol_dir(results_root)
@@ -679,6 +715,30 @@ def _free_bytes(path: Path) -> int | None:
         return shutil.disk_usage(target).free
     except OSError:
         return None
+
+
+def _materialize_tasks(
+    subsampled: dict[str, Any], frozen: dict[str, Any], items_path: Path
+) -> list[dict[str, Any]]:
+    """Return the drawn subset of the frozen tasks, the whole frozen contract verified first.
+
+    ``data.materialize_tasks`` refuses an items-file line the manifest does not carry, so a
+    subsampled manifest cannot be materialized against the full frozen file directly (R72's own
+    test pins that). The runner therefore verifies every frozen payload hash and then keeps exactly
+    the drawn items, so the tasks are the subsampled item set and the run cannot claim one item set
+    and measure another.
+    """
+    verified = {task["id"]: task for task in data.materialize_tasks(frozen, items_path)}
+    return [verified[item["id"]] for item in subsampled.get("items", []) if item["id"] in verified]
+
+
+def _drawn_counts(subsampled: dict[str, Any]) -> dict[str, int]:
+    """Return the per-suite counts the subsampled manifest actually drew, sorted."""
+    suite_counts = subsampled.get("suite_counts")
+    if not isinstance(suite_counts, dict):
+        return {}
+    return {name: suite_counts[name] for name in sorted(suite_counts)
+            if isinstance(suite_counts[name], int) and not isinstance(suite_counts[name], bool)}
 
 
 def _load_json(path: Path) -> dict[str, Any]:

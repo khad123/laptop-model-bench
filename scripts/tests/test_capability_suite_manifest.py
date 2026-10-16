@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+from capability_suite import data as suite_data
 from capability_suite import manifest
 from standard100.data import canonical_json
 
@@ -609,6 +610,192 @@ class DeterminismTests(unittest.TestCase):
             outputs.append(completed.stdout)
         self.assertEqual(len(set(outputs)), 1)
         self.assertIn('"digest"', outputs[0])
+
+
+# --------------------------------------------------------------------------------------
+# R72: the effective counts subset the frozen items
+# --------------------------------------------------------------------------------------
+
+PILOT_COUNTS = {"ifeval": 10, "mmlu_pro": 10, "bfcl": 60, "bfcl_irrelevance": 10}
+
+IFEVAL_STRATA = ("ifeval:t1", "ifeval:t2", "ifeval:t3", "ifeval:t4")
+MMLU_STRATA = ("d1", "d2", "d3")
+
+
+def _frozen_manifest() -> dict:
+    """Return a manifest whose frozen items are larger than the pilot's counts."""
+    items: list[dict] = []
+
+    def add(suite, stratum, count):
+        for index in range(count):
+            items.append(_item(f"{suite}:{stratum}:{index}", suite, stratum,
+                               {"suite": suite, "stratum": stratum, "index": index}))
+
+    for stratum in IFEVAL_STRATA:
+        add("ifeval", stratum, 5)
+    for stratum in MMLU_STRATA:
+        add("mmlu_pro", stratum, 4)
+    for stratum in manifest.BFCL_AST_CATEGORIES:
+        add("bfcl", stratum, 12)
+    add("bfcl", manifest.BFCL_IRRELEVANCE, 20)
+    value = {
+        "protocol": manifest.PROTOCOL,
+        "protocol_version": manifest.PROTOCOL_VERSION,
+        "seed": manifest.SEED,
+        "manifest_version": 1,
+        "models": ["MiniCPM5-1B-Q4_K_M.gguf"],
+        "suite_counts": {"ifeval": 20, "mmlu_pro": 12, "bfcl": 72, "bfcl_irrelevance": 20},
+        "task_counts": {"ifeval": 20, "mmlu_pro": 12, "bfcl": 92},
+        "prompt_template_version": {"ifeval": "ifeval-verbatim-v1"},
+        "checker_version": "capability-suite-checkers-v0",
+        "scorer_version": "capability-suite-unscored-v0",
+        "selection": {
+            "rule": "ascending sha256(capability-suite|<seed>|<stratum>|<item_id>) within a stratum",
+            "allocation": {
+                "ifeval": {stratum: 5 for stratum in IFEVAL_STRATA},
+                "mmlu_pro": {stratum: 4 for stratum in MMLU_STRATA},
+                "bfcl": {**{stratum: 12 for stratum in manifest.BFCL_AST_CATEGORIES},
+                         manifest.BFCL_IRRELEVANCE: 20},
+            },
+            "exclusions": {},
+        },
+        "sources": {"ifeval": {"repo": "google/IFEval", "revision": "a" * 40}},
+        "items": items,
+    }
+    value["manifest_sha256"] = manifest.manifest_digest(value)
+    return value
+
+
+def _suite_and_stratum_counts(items):
+    counts: dict[str, int] = {}
+    strata: dict[str, dict[str, int]] = {}
+    for item in items:
+        counts[item["suite"]] = counts.get(item["suite"], 0) + 1
+        strata.setdefault(item["suite"], {})
+        strata[item["suite"]][item["stratum"]] = strata[item["suite"]].get(item["stratum"], 0) + 1
+    return counts, strata
+
+
+class SubsampleTests(unittest.TestCase):
+    def setUp(self):
+        self.frozen = _frozen_manifest()
+
+    def test_the_pilot_counts_yield_the_pilot_task_counts(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        counts, strata = _suite_and_stratum_counts(value["items"])
+        self.assertEqual(counts["ifeval"], 10)
+        self.assertEqual(counts["mmlu_pro"], 10)
+        self.assertEqual(counts["bfcl"], 70)  # 60 AST + 10 irrelevance
+        ast = sum(count for stratum, count in strata["bfcl"].items()
+                  if stratum != manifest.BFCL_IRRELEVANCE)
+        self.assertEqual(ast, 60)
+        self.assertEqual(strata["bfcl"][manifest.BFCL_IRRELEVANCE], 10)
+        self.assertEqual(len(value["items"]), 90)
+
+    def test_the_actually_drawn_counts_are_recorded(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        _, strata = _suite_and_stratum_counts(value["items"])
+        self.assertEqual(value["suite_counts"]["ifeval"], 10)
+        self.assertEqual(value["suite_counts"]["mmlu_pro"], 10)
+        self.assertEqual(value["suite_counts"]["bfcl"], 60)
+        self.assertEqual(value["suite_counts"]["bfcl_irrelevance"], 10)
+        self.assertEqual(value["task_counts"],
+                         {"ifeval": 10, "mmlu_pro": 10, "bfcl": 70})
+        for suite, counts in strata.items():
+            for stratum, count in counts.items():
+                self.assertEqual(value["selection"]["allocation"][suite][stratum], count, stratum)
+
+    def test_every_drawn_id_is_one_of_the_frozen_ids(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        frozen_ids = {item["id"] for item in self.frozen["items"]}
+        drawn = [item["id"] for item in value["items"]]
+        self.assertTrue(set(drawn) <= frozen_ids)
+        self.assertEqual(len(set(drawn)), len(drawn))
+
+    def test_every_drawn_item_keeps_its_recorded_id_stratum_and_payload_hash(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        frozen = {item["id"]: item for item in self.frozen["items"]}
+        for item in value["items"]:
+            self.assertEqual(item, frozen[item["id"]])
+
+    def test_two_calls_with_the_same_counts_give_the_same_subset(self):
+        first = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        second = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        self.assertEqual(first, second)
+
+    def test_the_frozen_counts_reproduce_the_frozen_items_exactly(self):
+        value = manifest.subsample_manifest(self.frozen, dict(self.frozen["suite_counts"]))
+        self.assertEqual(value, self.frozen)
+
+    def test_counts_above_the_frozen_draws_also_reproduce_the_frozen_items(self):
+        larger = {"ifeval": 99, "mmlu_pro": 99, "bfcl": 999, "bfcl_irrelevance": 99}
+        self.assertEqual(manifest.subsample_manifest(self.frozen, larger), self.frozen)
+
+    def test_a_count_absent_from_the_mapping_leaves_that_group_untouched(self):
+        value = manifest.subsample_manifest(self.frozen, {"ifeval": 10})
+        _, strata = _suite_and_stratum_counts(value["items"])
+        self.assertEqual(sum(strata["ifeval"].values()), 10)
+        self.assertEqual(sum(strata["mmlu_pro"].values()), 12)
+        self.assertEqual(sum(strata["bfcl"].values()), 92)
+
+    def test_a_dry_stratum_is_skipped_without_error(self):
+        dry = manifest.subsample_manifest(self.frozen, {"ifeval": 100000})
+        counts, _ = _suite_and_stratum_counts(dry["items"])
+        self.assertEqual(counts["ifeval"], 20)
+        # a count larger than a single stratum but smaller than the suite is dealt over dry strata
+        partial = manifest.subsample_manifest(
+            self.frozen, {"mmlu_pro": 11, "ifeval": 20, "bfcl": 72,
+                          "bfcl_irrelevance": 20})
+        counts, _ = _suite_and_stratum_counts(partial["items"])
+        self.assertEqual(counts["mmlu_pro"], 11)
+        self.assertEqual(sum(1 for item in partial["items"] if item["suite"] == "mmlu_pro"), 11)
+
+    def test_bfcl_irrelevance_draws_separately_from_the_ast_categories(self):
+        value = manifest.subsample_manifest(
+            self.frozen, {"ifeval": 20, "mmlu_pro": 12, "bfcl": 6, "bfcl_irrelevance": 3})
+        _, strata = _suite_and_stratum_counts(value["items"])
+        ast = {stratum: count for stratum, count in strata["bfcl"].items()
+               if stratum != manifest.BFCL_IRRELEVANCE}
+        self.assertEqual(sorted(ast.values()), [1] * 6)
+        self.assertEqual(strata["bfcl"][manifest.BFCL_IRRELEVANCE], 3)
+
+    def test_the_round_robin_deals_one_per_stratum_in_ascending_name_order(self):
+        value = manifest.subsample_manifest(
+            self.frozen, {"ifeval": 6, "mmlu_pro": 12, "bfcl": 72, "bfcl_irrelevance": 20})
+        _, strata = _suite_and_stratum_counts(value["items"])
+        # six items over four strata: the first two strata in ascending name order take two each
+        self.assertEqual(strata["ifeval"], {"ifeval:t1": 2, "ifeval:t2": 2,
+                                            "ifeval:t3": 1, "ifeval:t4": 1})
+
+    def test_the_pilot_suite_digest_differs_from_the_frozen_one(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        self.assertNotEqual(manifest.suite_digest(value), manifest.suite_digest(self.frozen))
+        self.assertNotEqual(manifest.comparable_group(value),
+                            manifest.comparable_group(self.frozen))
+
+    def test_the_recorded_manifest_sha256_is_left_alone(self):
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        self.assertEqual(value["manifest_sha256"], self.frozen["manifest_sha256"])
+        self.assertNotEqual(manifest.manifest_digest(value), value["manifest_sha256"])
+
+    def test_the_frozen_manifest_is_never_mutated(self):
+        before = json.dumps(self.frozen, sort_keys=True)
+        manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        self.assertEqual(json.dumps(self.frozen, sort_keys=True), before)
+
+    def test_a_subset_manifest_cannot_be_materialized_against_the_full_file(self):
+        # R72's reason the runner verifies the whole frozen file and then filters: data.py's
+        # frozen contract refuses a file line the manifest does not carry.
+        value = manifest.subsample_manifest(self.frozen, PILOT_COUNTS)
+        with tempfile.TemporaryDirectory() as temporary:
+            items_path = Path(temporary) / "items.jsonl"
+            with items_path.open("w", encoding="utf-8") as stream:
+                for item in self.frozen["items"]:
+                    payload = {"suite": item["suite"], "stratum": item["stratum"],
+                               "index": int(item["id"].rsplit(":", 1)[1])}
+                    stream.write(json.dumps({"id": item["id"], "payload": payload}) + "\n")
+            with self.assertRaises(ValueError):
+                suite_data.materialize_tasks(value, items_path)
 
 
 if __name__ == "__main__":
