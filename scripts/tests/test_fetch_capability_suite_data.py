@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import fetch_capability_suite_data as fetch
 from capability_suite import data as suite_data
 from capability_suite import manifest
+from capability_suite import runner
 from capability_suite import scoring
 from standard100.data import canonical_json
 
@@ -518,6 +519,41 @@ class ModelDiscoveryTests(unittest.TestCase):
     def test_an_absent_hub_discovers_nothing_rather_than_guessing(self):
         with tempfile.TemporaryDirectory() as temporary:
             self.assertEqual(fetch.discover_model_names(Path(temporary) / "absent"), [])
+
+
+class DiscoveryConsolidationTests(unittest.TestCase):
+    """R69: one discovery rule, not two. ``runner.discover_models`` owns it."""
+
+    def _hub(self, temporary):
+        snapshot = Path(temporary) / "models--org--repo" / "snapshots" / "abc"
+        snapshot.mkdir(parents=True)
+        for name in ("chat.gguf", "mmproj-chat.gguf",
+                     "Ministral-3-3B-Reasoning-2512-BF16-mmproj.gguf",
+                     "Qwen_Qwen3.5-4B-Q4_K_M.gguf"):
+            (snapshot / name).write_bytes(b"x")
+        return Path(temporary)
+
+    def test_the_fetch_and_the_runner_agree_on_the_model_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            hub = self._hub(temporary)
+            names = fetch.discover_model_names(hub)
+            models = runner.discover_models(hub)
+            self.assertEqual(names, sorted(path.name for path in models))
+            self.assertEqual(names, ["Qwen_Qwen3.5-4B-Q4_K_M.gguf", "chat.gguf"])
+
+    def test_a_trailing_mmproj_asset_is_excluded_from_both(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            hub = self._hub(temporary)
+            names = fetch.discover_model_names(hub)
+            models = runner.discover_models(hub)
+            self.assertFalse(any("mmproj" in name.lower() for name in names))
+            self.assertFalse(any("mmproj" in path.name.lower() for path in models))
+            self.assertNotIn("Ministral-3-3B-Reasoning-2512-BF16-mmproj.gguf", names)
+
+    def test_the_adapter_adds_no_exclusion_the_runner_does_not_apply(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            hub = self._hub(temporary)
+            self.assertIn("Qwen_Qwen3.5-4B-Q4_K_M.gguf", fetch.discover_model_names(hub))
 
 
 # --------------------------------------------------------------------------------------

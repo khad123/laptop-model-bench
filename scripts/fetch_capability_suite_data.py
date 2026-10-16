@@ -466,24 +466,15 @@ def check_disk(directory: Path, required_bytes: int, floor_gib: float = MIN_FREE
 def discover_model_names(hub: Path | None = None) -> list[str]:
     """Return the §20 model set: every non-mmproj ``*.gguf`` snapshot under the hub, sorted.
 
-    ``model_exclusions.py`` documents itself as omitting models from *interactive benchmark
-    comparisons*, not from measurement, so no exclusion list is applied here: the Qwen3.5-4B class
-    leader and the four mis-diagnosed models are measured, and only a vision projector is dropped.
-    The runner's own discovery is the long-run owner of this scan; the fetch records the set it will
-    actually measure, which is what makes the frozen ``models`` list a protocol declaration.
+    R69: there is exactly one discovery rule and :func:`capability_suite.runner.discover_models`
+    owns it, so this is a thin adapter over it rather than a second copy -- a synthetic hub carrying
+    an excluded model changes both lists the same way, and a ``*-mmproj.gguf`` (the trailing form,
+    not only the ``mmproj-`` prefix) is excluded from both. The names are returned sorted by name,
+    which is this caller's own presentation order; the runner's own order is by model id.
     """
-    root = Path(hub) if hub is not None else Path(
-        os.environ.get("HF_HUB_CACHE", str(Path.home() / ".cache" / "huggingface" / "hub"))
-    )
-    if not root.is_dir():
-        return []
-    names = set()
-    for path in root.glob("models--*/snapshots/*/*.gguf"):
-        if "mmproj" in path.name.lower():
-            continue
-        if path.is_file():
-            names.add(path.name)
-    return sorted(names)
+    from capability_suite import runner
+
+    return sorted(path.name for path in runner.discover_models(hub))
 
 
 # --------------------------------------------------------------------------------------

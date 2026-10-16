@@ -1,0 +1,384 @@
+"""Tests for the capability report: the printed plan, the resolution and the projection.
+
+No test here reads this host's results tree or the network: every artifact is a ``tmp_path``
+fixture built to the shape the runner's modules define. Design references: §7 (the resolution
+table and the projection), §9.3 step 1 (the printed plan), §10.5 (the per-category figure),
+resolution 4 (the pilot's counts are a different run) and R48 (the clean baseline is the
+uncontended, frozen-profile measurement).
+"""
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+
+import external_benchmark_runner as external
+from capability_suite import manifest, report
+from standard100.data import canonical_json
+
+IFEVAL_TYPE = "length_constraints:number_words"
+MMLU_DISCIPLINE = "psychology"
+
+
+def _sha256(payload) -> str:
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+def _item(item_id, suite, stratum, payload) -> dict:
+    return {
+        "id": item_id,
+        "suite": suite,
+        "stratum": stratum,
+        "source": {"repo": "example/dataset", "revision": "0" * 40, "file": "data.jsonl"},
+        "payload_sha256": _sha256(payload),
+    }
+
+
+def _manifest(**overrides) -> dict:
+    """Return a small but fully valid manifest; every printed number comes from it or the tasks."""
+    items = [
+        _item("ifeval-1", "ifeval", IFEVAL_TYPE, {"prompt": "a"}),
+        _item("ifeval-2", "ifeval", IFEVAL_TYPE, {"prompt": "b"}),
+        _item("ifeval-3", "ifeval", IFEVAL_TYPE, {"prompt": "c"}),
+        _item("mmlu_pro-1", "mmlu_pro", MMLU_DISCIPLINE, {"question": "q1"}),
+        _item("mmlu_pro-2", "mmlu_pro", MMLU_DISCIPLINE, {"question": "q2"}),
+        _item("bfcl-simple-0", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-simple-1", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-simple-2", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-simple-3", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-simple-4", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-simple-5", "bfcl", "simple", {"question": "call"}),
+        _item("bfcl-irrelevance-0", "bfcl", "irrelevance", {"question": "none"}),
+    ]
+    value = {
+        "protocol": manifest.PROTOCOL,
+        "protocol_version": manifest.PROTOCOL_VERSION,
+        "seed": manifest.SEED,
+        "manifest_version": 1,
+        "models": ["MiniCPM5-1B-Q4_K_M.gguf", "Nanbeige4.2-3B-Q4_K_M.gguf"],
+        "suite_counts": {"ifeval": 3, "mmlu_pro": 2, "bfcl": 6, "bfcl_irrelevance": 1},
+        "task_counts": {"ifeval": 3, "mmlu_pro": 2, "bfcl": 7},
+        "prompt_template_version": {"ifeval": "ifeval-verbatim-v1"},
+        "checker_version": "capability-suite-checkers-v0",
+        "scorer_version": "capability-suite-unscored-v0",
+        "selection": {
+            "rule": "ascending sha256(capability-suite|<seed>|<stratum>|<item_id>) within a stratum",
+            "allocation": {
+                "ifeval": {IFEVAL_TYPE: 3},
+                "mmlu_pro": {MMLU_DISCIPLINE: 2},
+                "bfcl": {"simple": 6, "irrelevance": 1},
+            },
+            "exclusions": {},
+        },
+        "sources": {"ifeval": {"repo": "google/IFEval", "revision": "a" * 40}},
+        "items": items,
+    }
+    value.update(overrides)
+    value["manifest_sha256"] = manifest.manifest_digest(value)
+    return value
+
+
+def _tasks(manifest_payload) -> list[dict]:
+    """Return the fixture's tasks with the frozen output caps, in manifest order."""
+    tasks = []
+    for record in manifest_payload["items"]:
+        tasks.append({
+            "id": record["id"],
+            "suite": record["suite"],
+            "stratum": record["stratum"],
+            "output_token_cap": {"ifeval": 512, "mmlu_pro": 64, "bfcl": 256}[record["suite"]],
+        })
+    return tasks
+
+
+def _item_record(suite, *, status="generated", **fields) -> dict:
+    record = {
+        "task_id": f"{suite}:x",
+        "suite": suite,
+        "status": status,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "elapsed_seconds": None,
+        "prompt_tokens_per_second": None,
+        "generation_tokens_per_second": None,
+    }
+    record.update(fields)
+    return record
+
+
+class ResolutionTableTests(unittest.TestCase):
+    def test_the_resolution_matches_the_design_table(self):
+        table = report.resolution_table({"ifeval": 60, "mmlu_pro": 150, "bfcl": 120,
+                                         "bfcl_category": 20})
+        # §7's table at two decimals (12.65 / 8.00 / 8.95 / 21.90), reproduced through the
+        # frozen ``manifest.resolution_pp``, which rounds to one decimal.
+        self.assertAlmostEqual(table["ifeval"], 12.7, places=1)
+        self.assertAlmostEqual(table["mmlu_pro"], 8.0, places=1)
+        self.assertAlmostEqual(table["bfcl"], 8.9, places=1)
+        self.assertAlmostEqual(table["bfcl_category"], 21.9, places=1)
+
+    def test_an_absent_count_is_absent_not_zero(self):
+        self.assertIsNone(report.resolution_table({"ifeval": 0})["ifeval"])
+
+    def test_the_resolution_reuses_the_frozen_function(self):
+        table = report.resolution_table({"ifeval": 60, "mmlu_pro": 150, "bfcl": 120,
+                                         "bfcl_category": 20})
+        self.assertEqual(table["ifeval"], manifest.resolution_pp(60))
+        self.assertEqual(table["mmlu_pro"], manifest.resolution_pp(150))
+        self.assertEqual(table["bfcl"], manifest.resolution_pp(120))
+        self.assertEqual(table["bfcl_category"], manifest.resolution_pp(20))
+
+
+class PlanLineTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest_payload = _manifest()
+        self.tasks = _tasks(self.manifest_payload)
+        self.models = (Path("/tmp/hub/models--a--b/snapshots/rev/MiniCPM5-1B-Q4_K_M.gguf"),
+                       Path("/tmp/hub/models--c--d/snapshots/rev/Nanbeige4.2-3B-Q4_K_M.gguf"))
+        self.settings = {"context": 4096, "threads": 4, "counts": {"ifeval": 3}}
+
+    def _lines(self, **overrides):
+        arguments = {
+            "manifest_payload": self.manifest_payload,
+            "tasks": self.tasks,
+            "models": self.models,
+            "settings": self.settings,
+            "run_id": "abcd1234-ef567890-00",
+            "disk_free_bytes": 10 * 1024 ** 3,
+            "available_gib": 5.0,
+        }
+        arguments.update(overrides)
+        return report.plan_lines(**arguments)
+
+    def test_the_plan_prints_every_model_every_suite_n_and_every_per_stratum_count(self):
+        lines = "\n".join(self._lines())
+        for token in ("ifeval", "mmlu_pro", "bfcl", "simple", "irrelevance",
+                      "length_constraints:number_words", "psychology"):
+            self.assertIn(token, lines)
+
+    def test_the_plan_prints_the_suite_digest_the_run_id_and_the_comparable_group(self):
+        lines = "\n".join(self._lines())
+        self.assertIn("abcd1234-ef567890-00", lines)
+        self.assertIn(manifest.suite_digest(self.manifest_payload), lines)
+        self.assertIn(manifest.comparable_group(self.manifest_payload), lines)
+        self.assertIn(self.manifest_payload["manifest_sha256"], lines)
+
+    def test_the_plan_prints_the_resolution_for_every_suite(self):
+        lines = "\n".join(self._lines())
+        for token in ("resolution[ifeval]", "resolution[mmlu_pro]", "resolution[bfcl]"):
+            self.assertIn(token, lines)
+        self.assertIn(str(report.resolution_table({"ifeval": 3})["ifeval"]), lines)
+
+    def test_the_plan_prints_the_token_budget_from_the_tasks(self):
+        lines = "\n".join(self._lines())
+        # the cap comes from each task, never a literal: 3 ifeval * 512, 2 mmlu_pro * 64
+        self.assertIn("token budget[ifeval]: 1536", lines)
+        self.assertIn("token budget[mmlu_pro]: 128", lines)
+
+    def test_the_plan_prints_an_absent_disk_reading_as_absent_not_zero(self):
+        lines = "\n".join(self._lines(disk_free_bytes=None, available_gib=None))
+        self.assertNotIn("disk_free_bytes: 0", lines)
+        self.assertNotIn("available_gib: 0", lines)
+        self.assertIn("absent", lines)
+
+    def test_the_plan_is_deterministic_across_two_calls(self):
+        self.assertEqual(self._lines(), self._lines())
+
+
+class LegacyRateTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.results = self.root / "results"
+        self._write_clean_baseline()
+        self._write_standard_100()
+
+    def _write_clean_baseline(self):
+        directory = self.results / "clean-baseline-20261015"
+        directory.mkdir(parents=True)
+        payload = {
+            "protocol": "clean-baseline",
+            "runs": [
+                {"model_file": "MiniCPM5-1B-Q4_K_M.gguf", "threads": 4, "status": "ok",
+                 "decode_tokens_per_second": 17.27},
+                {"model_file": "MiniCPM5-1B-Q4_K_M.gguf", "threads": 8, "status": "ok",
+                 "decode_tokens_per_second": 13.44},
+                {"model_file": "K2-Horizon-0.9B-Q4_K_M.gguf", "threads": 4, "status": "ok",
+                 "decode_tokens_per_second": 15.97},
+                {"model_file": "MiniCPM5-2B-Q4_K_M.gguf", "threads": 4, "status": "error",
+                 "decode_tokens_per_second": None},
+            ],
+        }
+        (directory / "measurements.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def _write_standard_100(self):
+        old = self.results / "standard-100-v1" / "fleet-20260901"
+        old.mkdir(parents=True)
+        (old / "summary.json").write_text(json.dumps({
+            "model_summaries": [{"model": "only-standard", "tasks":
+                                 [{"generation_tokens_per_second": 99.0}] * 60}],
+        }), encoding="utf-8")
+        new = self.results / "standard-100-v1" / "fleet-20261001"
+        new.mkdir(parents=True)
+        summaries = [
+            {"model": "minicpm5-1b", "tasks":
+             [{"generation_tokens_per_second": 23.0}] * 60},
+            {"model": "only-standard", "tasks":
+             [{"generation_tokens_per_second": 7.0}] * 60},
+            {"model": "thin", "tasks": [{"generation_tokens_per_second": 9.0}] * 10},
+        ]
+        (new / "summary.json").write_text(json.dumps({"model_summaries": summaries}),
+                                          encoding="utf-8")
+        for slug, model_file in (("minicpm5-1b", "MiniCPM5-1B-Q4_K_M.gguf"),
+                                 ("only-standard", "Only-Standard-100-Q4_K_M.gguf")):
+            directory = new / slug
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "model.json").write_text(json.dumps({"model_file": model_file}),
+                                                  encoding="utf-8")
+
+    def test_the_clean_baseline_rate_is_preferred_over_the_standard_100_rate(self):
+        rates = report.legacy_decode_rates(self.results)
+        rate, source = rates["MiniCPM5-1B-Q4_K_M.gguf"]
+        self.assertAlmostEqual(rate, 17.27, places=2)
+        self.assertIn("clean-baseline-20261015", source)
+
+    def test_a_model_with_no_recorded_rate_is_absent_from_the_table(self):
+        rates = report.legacy_decode_rates(self.results)
+        self.assertNotIn("MiniCPM5-2B-Q8_0.gguf", rates)
+
+    def test_a_rate_is_reported_with_its_source_artifact(self):
+        rates = report.legacy_decode_rates(self.results)
+        rate, source = rates["MiniCPM5-1B-Q4_K_M.gguf"]
+        self.assertAlmostEqual(rate, 17.27, places=2)
+        self.assertIn("clean-baseline-20261015", source)
+
+    def test_the_standard_100_fallback_supplies_models_with_no_clean_rate(self):
+        rates = report.legacy_decode_rates(self.results)
+        rate, source = rates["Only-Standard-100-Q4_K_M.gguf"]
+        self.assertAlmostEqual(rate, 7.0, places=2)
+        self.assertIn("standard-100-v1", source)
+
+    def test_a_run_with_fewer_than_fifty_numeric_rates_is_not_a_source(self):
+        rates = report.legacy_decode_rates(self.results)
+        self.assertNotIn("Thin-Q4_K_M.gguf", rates)
+
+    def test_the_newest_standard_100_run_wins(self):
+        rates = report.legacy_decode_rates(self.root)
+        rate, source = rates["Only-Standard-100-Q4_K_M.gguf"]
+        self.assertAlmostEqual(rate, 7.0, places=2)
+        self.assertIn("fleet-20261001", source)
+
+    def test_an_absent_results_tree_yields_an_empty_table_not_an_error(self):
+        self.assertEqual(report.legacy_decode_rates(Path("/nonexistent")), {})
+
+
+class ItemCostTests(unittest.TestCase):
+    def test_the_measured_per_item_costs_are_the_medians_of_the_recorded_items(self):
+        records = [
+            _item_record("ifeval", prompt_tokens=10, completion_tokens=100,
+                         elapsed_seconds=1.0, prompt_tokens_per_second=5.0,
+                         generation_tokens_per_second=2.0),
+            _item_record("ifeval", prompt_tokens=20, completion_tokens=200,
+                         elapsed_seconds=3.0, prompt_tokens_per_second=15.0,
+                         generation_tokens_per_second=4.0),
+            _item_record("ifeval", prompt_tokens=30, completion_tokens=300,
+                         elapsed_seconds=2.0, prompt_tokens_per_second=10.0,
+                         generation_tokens_per_second=6.0),
+        ]
+        costs = report.suite_item_costs(records)
+        self.assertEqual(costs["ifeval"]["prompt_tokens"], 20)
+        self.assertEqual(costs["ifeval"]["completion_tokens"], 200)
+        self.assertEqual(costs["ifeval"]["elapsed_seconds"], 2.0)
+        self.assertEqual(costs["ifeval"]["prompt_tokens_per_second"], 10.0)
+        self.assertEqual(costs["ifeval"]["generation_tokens_per_second"], 4.0)
+
+    def test_a_suite_with_no_measurement_reports_absent_not_zero(self):
+        costs = report.suite_item_costs([_item_record("mmlu_pro")])
+        self.assertIsNone(costs["mmlu_pro"]["prompt_tokens"])
+        self.assertIsNone(costs["mmlu_pro"]["generation_tokens_per_second"])
+
+    def test_a_failed_item_contributes_no_token_measurement(self):
+        records = [
+            _item_record("ifeval", status="failed"),
+            _item_record("ifeval", prompt_tokens=10, completion_tokens=100,
+                         generation_tokens_per_second=5.0),
+        ]
+        costs = report.suite_item_costs(records)
+        # the failed item's ``None`` must not drag the median toward zero
+        self.assertEqual(costs["ifeval"]["prompt_tokens"], 10)
+        self.assertEqual(costs["ifeval"]["completion_tokens"], 100)
+        self.assertEqual(costs["ifeval"]["generation_tokens_per_second"], 5.0)
+
+    def test_the_costs_never_derive_time_from_a_sample_count(self):
+        # R71: ``sample_count`` is ticks, not time. A record carrying only a sample count and a
+        # telemetry block yields no measurement at all, never a fabricated elapsed second.
+        record = _item_record("ifeval")
+        record["sample_count"] = 847
+        record["telemetry"] = {"available_ram_gib": 4.0}
+        costs = report.suite_item_costs([record])
+        self.assertIsNone(costs["ifeval"]["elapsed_seconds"])
+        self.assertIsNone(costs["ifeval"]["generation_tokens_per_second"])
+
+
+class ProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.items_by_model = {}
+        self.models = [f"Model-{index:02d}-Q4_K_M.gguf" for index in range(17)]
+        self.models.append("Google_Gemma-3-4B-it-Q4_K_M.gguf")
+        for name in self.models:
+            self.items_by_model[name] = [
+                _item_record("ifeval", prompt_tokens=100, completion_tokens=200,
+                             prompt_tokens_per_second=50.0,
+                             generation_tokens_per_second=10.0),
+                _item_record("mmlu_pro", prompt_tokens=200, completion_tokens=40,
+                             prompt_tokens_per_second=50.0,
+                             generation_tokens_per_second=10.0),
+                _item_record("bfcl", prompt_tokens=150, completion_tokens=60,
+                             prompt_tokens_per_second=50.0,
+                             generation_tokens_per_second=10.0),
+            ]
+        self.rates = {
+            name: (float(5 + index), "/tmp/rates.json")
+            for index, name in enumerate(self.models[:-1])
+        }
+        self.counts = {"ifeval": 60, "mmlu_pro": 150, "bfcl": 120, "bfcl_irrelevance": 24}
+
+    def test_the_projection_uses_the_measured_tokens_and_the_recorded_rates(self):
+        projected = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        # the recorded rate decides: rate 5 (Model-00) projects strictly more time than rate 21
+        by_name = {entry["model_file"]: entry["seconds"] for entry in projected["models"]}
+        self.assertGreater(by_name["Model-00-Q4_K_M.gguf"], by_name["Model-16-Q4_K_M.gguf"])
+
+    def test_the_projection_covers_every_model_and_names_the_ones_it_cannot_estimate(self):
+        projected = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        self.assertEqual(projected["model_count"], 18)
+        self.assertEqual(projected["unestimated"], ["Google_Gemma-3-4B-it-Q4_K_M.gguf"])
+
+    def test_the_projection_states_its_prefill_basis_rather_than_implying_a_measurement(self):
+        projected = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        self.assertEqual(projected["prefill_basis"],
+                         "scaled from the pilot model; not measured for this model")
+
+    def test_the_projection_reports_a_range_not_a_single_number(self):
+        projected = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        self.assertLess(projected["seconds_min"], projected["seconds_max"])
+
+    def test_an_unestimated_model_contributes_no_range_endpoint(self):
+        projected = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        estimated = [entry for entry in projected["models"] if entry["estimated"]]
+        self.assertEqual(projected["seconds_min"], min(e["seconds"] for e in estimated))
+        self.assertEqual(projected["seconds_max"], max(e["seconds"] for e in estimated))
+
+    def test_the_projection_is_deterministic(self):
+        first = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        second = report.project_sweep(self.items_by_model, self.rates, self.counts)
+        self.assertEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
