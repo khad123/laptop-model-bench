@@ -436,7 +436,8 @@ def run_sweep(
         except OSError as exc:
             # a model moved or a cache pruned mid-sweep aborts *this model*, never the sweep
             message = f"filesystem error for {model.name}: {exc}"
-            blocks.append(_block(model, "failed", error=message, run_id=run_id))
+            blocks.append(_block(model, "failed", error=message, run_id=run_id,
+                                 available_ram_pre_gib=available))
             progress(f"[{model.name}] {message}")
             _write_run_json(run_json_path, run_id, suite_digest, comparable_group,
                             settings_fingerprint, entries, refusals, readings,
@@ -478,26 +479,33 @@ def run_sweep(
         )
         checkpoint_path = model_dir / checkpoint.CHECKPOINT_NAME
         try:
+            # the resume path: a mismatched resume (or a corrupt interior checkpoint line found
+            # repairing the tail) is a refusal to start, never downgraded to a per-model failure
             checkpoint.repair_truncated_tail(checkpoint_path)
             checkpoint.resume_or_create(model_dir / checkpoint.MODEL_JSON_NAME, expected,
                                         what=model_key)
-            block = engine.run_one_model(
-                model, tasks, model_dir, model_settings, key, run_id,
-                consecutive_failure_limit=settings.get("consecutive_failures",
-                                                       DEFAULT_CONSECUTIVE_FAILURES),
-                progress=progress,
-            )
         except ValueError:
-            # a mismatched resume is a refusal to start, never downgraded to a per-model failure
             raise
         except OSError as exc:
             block = _block(model, "failed", error=f"filesystem error for {model.name}: {exc}",
                            run_id=run_id)
             progress(f"[{model.name}] filesystem error: {exc}")
         except Exception as exc:
-            # a hard failure is recorded, never allowed to drop the model
             block = _block(model, "failed", error=str(exc), run_id=run_id)
             progress(f"[{model.name}] model failed: {exc}")
+        else:
+            try:
+                block = engine.run_one_model(
+                    model, tasks, model_dir, model_settings, key, run_id,
+                    consecutive_failure_limit=settings.get("consecutive_failures",
+                                                           DEFAULT_CONSECUTIVE_FAILURES),
+                    progress=progress,
+                )
+            except Exception as exc:
+                # an engine-raised failure -- a ValueError from a corrupt checkpoint included --
+                # fails *this model* loudly and the sweep continues (exit 1, never 2)
+                block = _block(model, "failed", error=str(exc), run_id=run_id)
+                progress(f"[{model.name}] model failed: {exc}")
         block = dict(block)
         block.setdefault("model_file", model.name)
         block["model_key"] = model_key
@@ -600,12 +608,13 @@ def _run(args: argparse.Namespace) -> int:
 
     results_root = Path(args.results_root)
     protocol = protocol_dir(results_root)
-    suite_digest = manifest.suite_digest(manifest.effective_manifest(frozen, counts))
+    # the run's identity is the subsampled run's, so the dry run describes the run it would start
+    suite_digest = manifest.suite_digest(manifest.subsample_manifest(frozen, counts))
     settings_fingerprint = checkpoint.settings_fingerprint(settings)
     run_id = resolve_run_id(protocol, suite_digest, settings_fingerprint, resume=args.resume)
-    run_json_path = protocol / identity.RUNS_DIR / run_id / checkpoint.RUN_JSON_NAME
 
     if args.dry_run:
+        run_json_path = protocol / identity.RUNS_DIR / run_id / checkpoint.RUN_JSON_NAME
         preflight(models, frozen, run_json_path, progress=print, settings=settings, run_id=run_id,
                   threshold=args.available_min_gib)
         return 0

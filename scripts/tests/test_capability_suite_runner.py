@@ -536,6 +536,19 @@ class AbortTests(RunnerTestCase):
         self.assertEqual(result["models"][2]["status"], "completed")
         self.assertEqual(len(fake.calls), 3)
 
+    def test_an_engine_value_error_fails_one_model_and_the_next_model_still_runs(self):
+        # A corrupt interior checkpoint line makes ``engine.run_one_model`` raise ValueError (its
+        # ``completed_task_ids`` call). It fails *that model* loudly and the sweep continues; only a
+        # ValueError from the resume path (repair_truncated_tail / resume_or_create) refuses to start.
+        fake = _FakeEngine(by_model={"Model-B-Q4_K_M.gguf":
+                                     ValueError("Corrupt task checkpoint at line 2")})
+        result, _, lines = self._sweep(self.model_paths[:3], engine_fake=fake)
+        self.assertEqual(result["models"][1]["status"], "failed")
+        self.assertIn("Corrupt task checkpoint at line 2", result["models"][1]["error"])
+        self.assertEqual(result["models"][2]["status"], "completed")
+        self.assertEqual(len(fake.calls), 3)
+        self.assertTrue(any("Corrupt task checkpoint at line 2" in line for line in lines))
+
     def test_no_model_is_dropped_from_the_artifact_whatever_its_status(self):
         fake = _FakeEngine(by_model={
             "Model-B-Q4_K_M.gguf": {"status": "partial", "items": [{"task_id": "ifeval-1"}],
@@ -895,6 +908,7 @@ class SamplingOverrideTests(RunnerTestCase):
                                                lambda path, base: dict(base))],
                 )
 
+
 class SubsampleIntegrationTests(RunnerTestCase):
     """R72: a shrunk count runs only the drawn tasks, and the plan prints the drawn counts."""
 
@@ -967,6 +981,7 @@ class PerModelFilesystemTests(RunnerTestCase):
             patches=[mock.patch.object(runner.external, "sha256_file", side_effect=fake)])
         self.assertEqual(result["models"][0]["status"], "failed")
         self.assertIn("Model-A-Q4_K_M.gguf", result["models"][0]["error"])
+        self.assertEqual(result["models"][0]["available_ram_pre_gib"], 8.0)
         self.assertEqual([call["model"].name for call in engine_fake.calls],
                          ["Model-B-Q4_K_M.gguf"])
 
@@ -1028,6 +1043,59 @@ class ExitCodeTests(RunnerTestCase):
                    "items_failed": 0}
         code, _ = self._main(_FakeEngine(result=aborted), [_meminfo(8.0)] * 3)
         self.assertEqual(code, 1)
+
+    def test_an_engine_value_error_exits_one_not_two(self):
+        # a corrupt checkpoint is a *failed model*, so the sweep exits 1 and keeps going; only a
+        # resume-path ValueError is a refusal to start (exit 2)
+        fake = _FakeEngine(by_model={"Model-A-Q4_K_M.gguf":
+                                     ValueError("Corrupt task checkpoint at line 2")})
+        code, _ = self._main(fake, [_meminfo(8.0)] * 3)
+        self.assertEqual(code, 1)
+
+
+class DryRunIdentityTests(RunnerTestCase):
+    """The dry run must describe the run it would actually start."""
+
+    def _small_counts(self):
+        return {"ifeval": 1, "mmlu_pro": 1, "bfcl": 1, "bfcl_irrelevance": 1}
+
+    def _dry_run(self, *extra):
+        patches = self._base_patches(_FakeEngine(), [_meminfo(8.0)])
+        patches.append(mock.patch.object(
+            runner, "discover_models", mock.Mock(return_value=tuple(self.model_paths[:1]))))
+        self._apply(patches)
+        argv = ["--dry-run", "--models", self.model_paths[0].name,
+                "--results-root", str(self.results_root), "--cooldown", "5",
+                "--ifeval-items", "1", "--mmlu-pro-items", "1", "--bfcl-items", "1",
+                "--bfcl-irrelevance-items", "1", *extra]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = runner.main(argv)
+        return code, out.getvalue()
+
+    def test_the_dry_run_names_the_run_the_real_sweep_would_start(self):
+        code, text = self._dry_run()
+        self.assertEqual(code, 0, text)
+        printed = [line for line in text.splitlines()
+                   if line.startswith("run_id: ")][0].split(": ", 1)[1]
+        self.assertFalse(self.results_root.exists())
+        counts = self._small_counts()
+        result, _, _ = self._sweep(self.model_paths[:1], counts=counts,
+                                   settings={**self.settings, "counts": counts})
+        self.assertEqual(result["run_id"], printed)
+        self.assertIn(f"suite_digest: {result['suite_digest']}", text)
+
+    def test_a_resumed_dry_run_names_the_run_it_would_resume(self):
+        counts = self._small_counts()
+        failed = _FakeEngine(result={"status": "failed", "items": [], "items_completed": 0,
+                                     "items_failed": 0, "error": "died"})
+        first, _, _ = self._sweep(self.model_paths[:1], counts=counts,
+                                  settings={**self.settings, "counts": counts},
+                                  engine_fake=failed)
+        self.assertNotEqual(first["status"], "completed")
+        code, text = self._dry_run("--resume")
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"run_id: {first['run_id']}", text)
 
 
 if __name__ == "__main__":
