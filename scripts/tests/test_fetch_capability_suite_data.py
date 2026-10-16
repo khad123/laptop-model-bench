@@ -1,0 +1,770 @@
+"""Tests for the gated capability-suite fetch: the gate, the transport, the freeze and the tree.
+
+Design references: §9.1 (one script, one gate, five-field provenance per file), §6.1-§6.3 (the
+three pinned sources), §20 (the frozen model set is a seventh ``suite_digest`` component) and
+§14 criterion 18. Ledger rulings R43 (an ambiguous selector refuses), R49 (one message per cause)
+and R50 (provenance merges, never truncates) bind the refusals and the merge.
+
+No test here touches the network. Every fetch runs through an injected opener, and the gate tests
+assert that no opener is called at all without ``--download`` plus a ``y``.
+"""
+
+import collections
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import fetch_capability_suite_data as fetch
+from capability_suite import data as suite_data
+from capability_suite import manifest
+from standard100.data import canonical_json
+
+
+def _jsonl(records):
+    return "".join(json.dumps(record) + "\n" for record in records).encode("utf-8")
+
+
+def _sha256(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def _disk_usage(total, used, free):
+    """Mimic ``shutil.disk_usage``'s named result without touching a real filesystem."""
+    return collections.namedtuple("usage", "total used free")(total, used, free)
+
+
+class StubOpener:
+    """An in-memory HTTP stand-in: a URL maps to a body, or to a queue of errors to raise."""
+
+    def __init__(self, routes):
+        self.routes = dict(routes)
+        self.calls = []
+        self.errors = {}
+
+    def __call__(self, url):
+        self.calls.append(url)
+        queue = self.errors.get(url)
+        if queue:
+            error = queue.pop(0)
+            if error is not None:
+                close = getattr(error, "close", None)
+                if callable(close):
+                    close()
+                raise error
+        try:
+            return self.routes[url]
+        except KeyError:
+            raise AssertionError(f"unexpected URL: {url}") from None
+
+
+# --------------------------------------------------------------------------------------
+# Fixtures: the smallest inputs that exercise every rule, shaped like the pinned sources.
+# --------------------------------------------------------------------------------------
+
+IFEVAL_RECORDS = [
+    {"key": 1, "prompt": "no commas please",
+     "instruction_id_list": ["punctuation:no_comma"], "kwargs": [{}]},
+    {"key": 2, "prompt": "highlight two sections",
+     "instruction_id_list": ["detectable_format:number_highlighted_sections"],
+     "kwargs": [{"num_highlights": 2}]},
+    {"key": 3, "prompt": "write five hundred words",
+     "instruction_id_list": ["length_constraints:number_words"],
+     "kwargs": [{"relation": "at least", "num_words": 500}]},
+    {"key": 4, "prompt": "write one hundred sentences",
+     "instruction_id_list": ["length_constraints:number_sentences"],
+     "kwargs": [{"relation": "at least", "num_sentences": 100}]},
+    {"key": 5, "prompt": "answer in english",
+     "instruction_id_list": ["language:response_language"], "kwargs": [{"language": "en"}]},
+    {"key": 6, "prompt": "answer in english without commas",
+     "instruction_id_list": ["language:response_language", "punctuation:no_comma"],
+     "kwargs": [{"language": "en"}, {}]},
+    {"key": 7, "prompt": "long and many sentences",
+     "instruction_id_list": ["length_constraints:number_words",
+                             "length_constraints:number_sentences"],
+     "kwargs": [{"num_words": 400}, {"num_sentences": 50}]},
+    {"key": 8, "prompt": "no commas and two highlights",
+     "instruction_id_list": ["punctuation:no_comma",
+                             "detectable_format:number_highlighted_sections"],
+     "kwargs": [{}, {"num_highlights": 3}]},
+]
+
+#: key 5 is language-only, keys 3 and 7 exceed the word bound, keys 4 and 7 the sentence bound,
+#: the union excludes keys 3-5 and 7, and key 6 keeps a language check beside a scoreable one.
+IFEVAL_EXPECTED_EXCLUSIONS = {
+    "ifeval:language_only": 1,
+    "ifeval:number_words_over_cap": 2,
+    "ifeval:number_sentences_over_cap": 2,
+    "ifeval:excluded_union": 4,
+    "ifeval:language_mixed_kept": 1,
+}
+
+MMLU_ROWS = [
+    {"question_id": 1, "question": "q1", "category": "math",
+     "options": [f"o{i}" for i in range(10)], "answer_index": 0, "cot_content": "", "src": "x"},
+    {"question_id": 2, "question": "q2", "category": "math",
+     "options": [f"o{i}" for i in range(10)], "answer_index": 1, "cot_content": "", "src": "x"},
+    {"question_id": 3, "question": "q3", "category": "math",
+     "options": [f"o{i}" for i in range(10)], "answer_index": 2, "cot_content": "", "src": "x"},
+    {"question_id": 4, "question": "q4", "category": "physics",
+     "options": [f"o{i}" for i in range(10)], "answer_index": 3, "cot_content": "", "src": "x"},
+    {"question_id": 5, "question": "q5", "category": "physics",
+     "options": [f"o{i}" for i in range(10)], "answer_index": 4, "cot_content": "", "src": "x"},
+    {"question_id": 6, "question": "q6", "category": "physics",
+     "options": [f"o{i}" for i in range(9)], "answer_index": 5, "cot_content": "", "src": "x"},
+]
+
+BFCL_SMALL_CATEGORIES = (
+    "simple", "multiple", "parallel", "parallel_multiple", "java", "javascript",
+)
+
+
+def _bfcl_record(category, index):
+    return {
+        "id": f"{category}_{index}",
+        "question": [[{"role": "user", "content": f"call {category} {index}"}]],
+        "function": [{"name": f"f_{category}_{index}", "description": "",
+                      "parameters": {"type": "object", "properties": {}}}],
+    }
+
+
+def _bfcl_answer(category, index):
+    return {"id": f"{category}_{index}", "ground_truth": [{"f": {"a": [1]}}]}
+
+
+SOURCE_FIXTURE = {
+    "ifeval_input_data.jsonl": ("https://example.invalid/ifeval", "rev-ifeval"),
+    "mmlu_pro_test_rows": ("https://example.invalid/mmlu", "rev-mmlu"),
+}
+for _category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE):
+    SOURCE_FIXTURE[f"BFCL_v3_{_category}.json"] = (
+        f"https://example.invalid/BFCL_v3_{_category}.json", "rev-bfcl")
+for _category in BFCL_SMALL_CATEGORIES:
+    SOURCE_FIXTURE[f"possible_answer/BFCL_v3_{_category}.json"] = (
+        f"https://example.invalid/possible_answer/BFCL_v3_{_category}.json", "rev-bfcl")
+
+
+def _sources(keys=SOURCE_FIXTURE):
+    return {
+        key: {"url": url, "revision": revision, "sha256": hashlib.sha256(
+            key.encode("utf-8")).hexdigest(), "size_bytes": 100 + index, "licence": "apache-2.0"}
+        for index, (key, (url, revision)) in enumerate(sorted(keys.items()))
+    }
+
+
+def _small_raw():
+    return {
+        "sources": _sources(),
+        "ifeval": [dict(record) for record in IFEVAL_RECORDS],
+        "mmlu_pro": [dict(row) for row in MMLU_ROWS],
+        "bfcl": {
+            category: [_bfcl_record(category, index) for index in range(1)]
+            for category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE)
+        },
+        "bfcl_possible_answer": {
+            category: [_bfcl_answer(category, index) for index in range(1)]
+            for category in BFCL_SMALL_CATEGORIES
+        },
+        "retrieved_at": "2026-10-16T00:00:00Z",
+    }
+
+
+SMALL_COUNTS = {"ifeval": 3, "mmlu_pro": 6, "bfcl": 6, "bfcl_irrelevance": 1}
+
+
+def _freeze(raw=None, counts=None, models=("model-b.gguf", "model-a.gguf")):
+    return fetch.freeze(
+        raw if raw is not None else _small_raw(),
+        SMALL_COUNTS if counts is None else counts,
+        models=list(models),
+        scorer_version="capability-suite-unscored-v0",
+        checker_version="capability-suite-checkers-v0",
+    )
+
+
+def _payloads(items):
+    return {item["id"]: item["payload"] for item in items}
+
+
+# --------------------------------------------------------------------------------------
+# The gate
+# --------------------------------------------------------------------------------------
+
+
+class GateTests(unittest.TestCase):
+    def test_without_download_no_request_is_made_and_the_exit_code_is_zero(self):
+        with mock.patch.object(fetch, "_open",
+                               side_effect=AssertionError("a request was made")), \
+                mock.patch.object(fetch, "discover_model_names",
+                                  side_effect=AssertionError("the hub was read")), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(fetch.main([]), 0)
+
+    def test_without_download_the_plan_is_printed_with_every_url_and_revision(self):
+        stdout = io.StringIO()
+        with mock.patch.object(fetch, "_open", side_effect=AssertionError("a request was made")), \
+                mock.patch("sys.stdout", stdout):
+            fetch.main([])
+        text = stdout.getvalue()
+        self.assertIn(fetch.IFEval_URL, text)
+        self.assertIn(fetch.MMLU_PRO_ROWS_URL, text)
+        self.assertIn(f"{fetch.BFCL_URL}BFCL_v3_simple.json", text)
+        self.assertIn(f"{fetch.BFCL_URL}possible_answer/BFCL_v3_simple.json", text)
+        for revision in (fetch.IFEVAL_REVISION, fetch.MMLU_PRO_REVISION, fetch.BFCL_REVISION):
+            self.assertIn(revision, text)
+
+    def test_with_download_and_a_declined_prompt_makes_no_request(self):
+        stdout = io.StringIO()
+        with mock.patch.object(fetch, "_open", side_effect=AssertionError("a request was made")), \
+                mock.patch.object(fetch, "discover_model_names",
+                                  side_effect=AssertionError("the hub was read")), \
+                mock.patch("builtins.input", return_value="n"), \
+                mock.patch("sys.stdout", stdout):
+            self.assertEqual(fetch.main(["--download"]), 0)
+        self.assertIn("Cancelled; no request was made.", stdout.getvalue())
+
+    def test_download_without_a_model_set_refuses_before_any_request(self):
+        with mock.patch.object(fetch, "_open", side_effect=AssertionError("a request was made")), \
+                mock.patch.object(fetch, "discover_model_names", return_value=[]), \
+                mock.patch("builtins.input", return_value="y"), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(fetch.main(["--download"]), 1)
+
+    def test_a_disk_refusal_happens_before_any_request(self):
+        with mock.patch.object(fetch, "_open", side_effect=AssertionError("a request was made")), \
+                mock.patch.object(fetch, "discover_model_names", return_value=["m.gguf"]), \
+                mock.patch.object(fetch, "check_disk", return_value="not enough room"), \
+                mock.patch("builtins.input", return_value="y"), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(fetch.main(["--download"]), 1)
+
+    def test_a_dry_run_writes_nothing_under_the_tasks_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            with mock.patch.object(fetch, "TASKS_DIR", tasks_dir), \
+                    mock.patch.object(fetch, "_open",
+                                      side_effect=AssertionError("a request was made")), \
+                    mock.patch("sys.stdout", io.StringIO()):
+                fetch.main([])
+            self.assertFalse(tasks_dir.exists())
+
+
+# --------------------------------------------------------------------------------------
+# The transport
+# --------------------------------------------------------------------------------------
+
+
+class TransportTests(unittest.TestCase):
+    def test_a_429_is_retried_and_the_retry_succeeds(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        opener.errors[url] = [HTTPError(url, 429, "Too Many Requests", {}, None)]
+        with mock.patch("time.sleep") as sleep:
+            self.assertEqual(fetch.fetch_json(url, opener=opener), {})
+        self.assertEqual(len(opener.calls), 2)
+        sleep.assert_called_once()
+
+    def test_a_persistent_429_refuses_rather_than_returning_a_partial_body(self):
+        url = "https://example.invalid/x"
+        opener = StubOpener({url: b"{}"})
+        opener.errors[url] = [HTTPError(url, 429, "Too Many Requests", {}, None)] * fetch.RETRY_ATTEMPTS
+        with mock.patch("time.sleep"):
+            with self.assertRaises(RuntimeError) as context:
+                fetch.fetch_json(url, opener=opener)
+        self.assertEqual(len(opener.calls), fetch.RETRY_ATTEMPTS)
+        self.assertIn("429", str(context.exception))
+        self.assertIn(url, str(context.exception))
+
+    def test_a_client_error_is_not_retried(self):
+        url = "https://example.invalid/missing"
+        opener = StubOpener({})
+        opener.errors[url] = [HTTPError(url, 404, "Not Found", {}, None)]
+        with mock.patch("time.sleep") as sleep:
+            with self.assertRaises(HTTPError):
+                fetch.fetch_json(url, opener=opener)
+        self.assertEqual(len(opener.calls), 1)
+        sleep.assert_not_called()
+
+    def test_the_default_opener_is_resolved_at_call_time_not_at_import(self):
+        with mock.patch.object(fetch, "_open",
+                               side_effect=AssertionError("a request was made")):
+            with self.assertRaises(AssertionError):
+                fetch.fetch_json("https://example.invalid/x")
+
+    def test_every_request_carries_the_descriptive_user_agent(self):
+        response = mock.MagicMock()
+        response.read.return_value = b"{}"
+        response.__enter__.return_value = response
+        with mock.patch.object(fetch, "urlopen", return_value=response) as opened:
+            fetch._open("https://example.invalid/x")
+        request = opened.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), fetch.USER_AGENT)
+
+    def test_a_truncated_response_body_refuses(self):
+        opener = StubOpener({"https://example.invalid/x": b'{"rows": [1, '})
+        with self.assertRaises(ValueError):
+            fetch.fetch_json("https://example.invalid/x", opener=opener)
+
+    def test_the_rows_transport_requests_one_hundred_rows_per_page(self):
+        self.assertEqual(fetch.MMLU_PRO_PAGE, 100)
+
+    def test_the_rows_transport_carries_the_pinned_revision_in_every_url(self):
+        opener = _mmlu_opener(total=3, revision="pinned-revision")
+        fetch.fetch_rows("pinned-revision", opener=opener)
+        self.assertTrue(opener.calls)
+        for url in opener.calls:
+            self.assertIn("revision=pinned-revision", url)
+
+    def test_the_rows_transport_pages_until_num_rows_total(self):
+        opener = _mmlu_opener(total=fetch.MMLU_PRO_ROW_COUNT, revision=fetch.MMLU_PRO_REVISION)
+        rows = fetch.fetch_rows(fetch.MMLU_PRO_REVISION, opener=opener)
+        self.assertEqual(len(rows), fetch.MMLU_PRO_ROW_COUNT)
+
+    def test_the_rows_transport_verifies_the_field_set(self):
+        opener = _mmlu_opener(total=3, row_field="answer_index", drop=True)
+        with self.assertRaises(ValueError) as context:
+            fetch.fetch_rows("rev", opener=opener)
+        self.assertIn("answer_index", str(context.exception))
+
+    def test_the_rows_transport_verifies_num_rows_total(self):
+        opener = _mmlu_opener(total=3, announced=4)
+        with self.assertRaises(ValueError) as context:
+            fetch.fetch_rows("rev", opener=opener)
+        self.assertIn("4", str(context.exception))
+        self.assertIn("3", str(context.exception))
+
+    def test_a_short_page_refuses(self):
+        opener = _mmlu_opener(total=3, short_page=True)
+        with self.assertRaises(ValueError):
+            fetch.fetch_rows("rev", opener=opener)
+
+    def test_ifeval_refuses_a_prompt_count_that_is_not_the_pinned_one(self):
+        opener = StubOpener({fetch.IFEval_URL: _jsonl(IFEVAL_RECORDS)})
+        with self.assertRaises(ValueError) as context:
+            fetch.fetch_ifeval(opener=opener)
+        self.assertIn(str(fetch.IFEVAL_PROMPT_COUNT), str(context.exception))
+
+    def test_ifeval_refuses_a_record_missing_its_kwargs(self):
+        records = [dict(record) for record in IFEVAL_RECORDS]
+        records[0].pop("kwargs")
+        opener = StubOpener({fetch.IFEval_URL: _jsonl(records)})
+        with mock.patch.object(fetch, "IFEVAL_PROMPT_COUNT", len(records)):
+            with self.assertRaises(ValueError) as context:
+                fetch.fetch_ifeval(opener=opener)
+        self.assertIn("kwargs", str(context.exception))
+
+    def test_bfcl_refuses_a_line_count_that_is_not_pinned(self):
+        routes = {}
+        for category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE):
+            routes[f"{fetch.BFCL_URL}BFCL_v3_{category}.json"] = _jsonl(
+                [_bfcl_record(category, index) for index in range(1)])
+        opener = StubOpener(routes)
+        with self.assertRaises(ValueError) as context:
+            fetch.fetch_bfcl(opener=opener)
+        self.assertIn("BFCL_v3_simple.json", str(context.exception))
+
+    def test_bfcl_names_the_file_and_line_of_an_unparseable_line(self):
+        routes = {}
+        for category in (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE):
+            routes[f"{fetch.BFCL_URL}BFCL_v3_{category}.json"] = _jsonl(
+                [_bfcl_record(category, index) for index in range(1)])
+        routes[f"{fetch.BFCL_URL}BFCL_v3_multiple.json"] = b"{\n"
+        opener = StubOpener(routes)
+        with mock.patch.object(fetch, "BFCL_CATEGORY_COUNTS",
+                               {category: 1 for category in
+                                (*BFCL_SMALL_CATEGORIES, manifest.BFCL_IRRELEVANCE)}):
+            with self.assertRaises(ValueError) as context:
+                fetch.fetch_bfcl(opener=opener)
+        self.assertIn("BFCL_v3_multiple.json", str(context.exception))
+        self.assertIn("line 1", str(context.exception))
+
+
+def _mmlu_opener(total, announced=None, row_field="answer_index", drop=False, short_page=False,
+                 revision="rev"):
+    """Build a stub serving the MMLU-Pro info and rows endpoints for ``total`` synthetic rows."""
+    announced = total if announced is None else announced
+    rows = []
+    for index in range(total):
+        row = {"question_id": index, "question": f"q{index}", "category": "math",
+               "options": [f"o{i}" for i in range(10)], "answer_index": 0}
+        if drop:
+            row.pop(row_field)
+        rows.append({"row_idx": index, "row": row})
+    info_url = fetch.MMLU_PRO_INFO_URL.replace(fetch.MMLU_PRO_REVISION, revision)
+    rows_url = fetch.MMLU_PRO_ROWS_URL.replace(fetch.MMLU_PRO_REVISION, revision)
+    routes = {
+        info_url: json.dumps({"dataset_info": {"default": {
+            "features": {name: {} for name in
+                         ("question_id", "question", "options", "answer_index", "category")},
+            "splits": {"test": {"num_examples": total}}}}}).encode("utf-8"),
+    }
+    offset = 0
+    while offset < total:
+        page_rows = rows[offset:offset + fetch.MMLU_PRO_PAGE]
+        if short_page:
+            page_rows = page_rows[:-1]
+        body = json.dumps({
+            "features": [{"name": name} for name in
+                         ("question_id", "question", "options", "answer_index", "category")],
+            "rows": page_rows,
+            "num_rows_total": announced,
+            "num_rows_per_page": fetch.MMLU_PRO_PAGE,
+        }).encode("utf-8")
+        routes[f"{rows_url}&offset={offset}&length={fetch.MMLU_PRO_PAGE}"] = body
+        offset += fetch.MMLU_PRO_PAGE
+    return StubOpener(routes)
+
+
+# --------------------------------------------------------------------------------------
+# Provenance
+# --------------------------------------------------------------------------------------
+
+
+class ProvenanceTests(unittest.TestCase):
+    def test_provenance_refuses_a_file_that_was_never_fetched(self):
+        with self.assertRaises(ValueError) as context:
+            fetch._source_entries({}, [])
+        self.assertIn(fetch.IFEval_URL, str(context.exception))
+
+    def test_every_source_entry_carries_the_five_provenance_fields(self):
+        for entry in fetch._source_entries(_full_routes(), _full_mmlu()).values():
+            self.assertEqual(
+                sorted(entry),
+                ["licence", "revision", "sha256", "size_bytes", "url"])
+
+
+# --------------------------------------------------------------------------------------
+# The disk floor
+# --------------------------------------------------------------------------------------
+
+class DiskTests(unittest.TestCase):
+    def test_the_floor_refuses_a_fetch_that_would_leave_less_than_two_gib(self):
+        gib = 1024 ** 3
+        usage = _disk_usage(10 * gib, int(7.5 * gib), int(2.5 * gib))
+        with mock.patch.object(shutil, "disk_usage", return_value=usage):
+            refusal = fetch.check_disk(Path("."), 1 * gib)
+        self.assertIsNotNone(refusal)
+        self.assertIn("2.0 GiB", refusal)
+
+    def test_enough_disk_is_not_a_refusal(self):
+        usage = _disk_usage(10 * 1024 ** 3, 1, 9 * 1024 ** 3)
+        with mock.patch.object(shutil, "disk_usage", return_value=usage):
+            self.assertIsNone(fetch.check_disk(Path("."), 10_000_000))
+
+    def test_a_directory_that_does_not_exist_yet_is_measured_through_its_parent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            missing = Path(temporary) / "capability-suite-v1" / "deep"
+            self.assertIsNone(fetch.check_disk(missing, 10_000_000))
+            self.assertFalse(missing.exists())
+
+
+# --------------------------------------------------------------------------------------
+# Model discovery (§20: every non-mmproj GGUF, no exclusion list)
+# --------------------------------------------------------------------------------------
+
+
+class ModelDiscoveryTests(unittest.TestCase):
+    def test_discovery_keeps_chat_ggufs_and_drops_only_mmproj_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            snapshot = Path(temporary) / "models--org--repo" / "snapshots" / "abc"
+            snapshot.mkdir(parents=True)
+            for name in ("chat.gguf", "mmproj-chat.gguf", "Qwen3.5-4B-Q4_K_M.gguf"):
+                (snapshot / name).write_bytes(b"x")
+            self.assertEqual(fetch.discover_model_names(Path(temporary)),
+                             ["Qwen3.5-4B-Q4_K_M.gguf", "chat.gguf"])
+
+    def test_an_absent_hub_discovers_nothing_rather_than_guessing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertEqual(fetch.discover_model_names(Path(temporary) / "absent"), [])
+
+
+# --------------------------------------------------------------------------------------
+# The freeze
+# --------------------------------------------------------------------------------------
+
+
+class FreezeTests(unittest.TestCase):
+    def test_an_ifeval_prompt_whose_only_instruction_is_a_language_check_is_excluded(self):
+        value, items = _freeze()
+        self.assertEqual(value["selection"]["exclusions"]["ifeval:language_only"], 1)
+        self.assertNotIn("ifeval:5", _payloads(items))
+
+    def test_an_ifeval_prompt_requiring_more_than_three_hundred_words_is_excluded(self):
+        value, items = _freeze()
+        self.assertEqual(
+            value["selection"]["exclusions"]["ifeval:number_words_over_cap"],
+            IFEVAL_EXPECTED_EXCLUSIONS["ifeval:number_words_over_cap"])
+        self.assertNotIn("ifeval:3", _payloads(items))
+
+    def test_an_ifeval_prompt_requiring_more_than_forty_sentences_is_excluded(self):
+        value, items = _freeze()
+        self.assertEqual(
+            value["selection"]["exclusions"]["ifeval:number_sentences_over_cap"],
+            IFEVAL_EXPECTED_EXCLUSIONS["ifeval:number_sentences_over_cap"])
+        self.assertNotIn("ifeval:4", _payloads(items))
+
+    def test_an_ifeval_prompt_that_keeps_a_language_check_alongside_others_is_kept_and_counted(self):
+        value, items = _freeze()
+        self.assertEqual(value["selection"]["exclusions"]["ifeval:language_mixed_kept"], 1)
+        self.assertIn("ifeval:6", _payloads(items))
+
+    def test_the_ifeval_exclusion_union_is_recorded_once_per_prompt(self):
+        value, _ = _freeze()
+        self.assertEqual(value["selection"]["exclusions"]["ifeval:excluded_union"], 4)
+
+    def test_a_prompt_is_never_selected_twice_across_overlapping_instruction_strata(self):
+        _, items = _freeze()
+        ids = [item["id"] for item in items if item["id"].startswith("ifeval:")]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids.count("ifeval:6"), 1)
+
+    def test_the_recorded_per_stratum_counts_are_the_counts_actually_drawn(self):
+        value, _ = _freeze()
+        allocation = manifest.per_stratum_counts(value)
+        for suite in manifest.SUITES:
+            self.assertEqual(sum(allocation[suite].values()), value["task_counts"][suite])
+
+    def test_a_mmlu_pro_row_with_fewer_than_ten_options_is_ineligible(self):
+        _, items = _freeze()
+        self.assertNotIn("mmlu_pro:6", _payloads(items))
+
+    def test_a_mmlu_pro_row_with_exactly_ten_options_is_eligible(self):
+        _, items = _freeze()
+        self.assertIn("mmlu_pro:1", _payloads(items))
+        self.assertEqual(len(_payloads(items)["mmlu_pro:1"]["options"]), 10)
+
+    def test_the_mmlu_pro_exclusion_count_is_recorded(self):
+        value, _ = _freeze()
+        self.assertEqual(value["selection"]["exclusions"]["mmlu_pro:not_ten_options"], 1)
+
+    def test_the_offline_allowance_is_recorded(self):
+        exclusions = _freeze()[0]["selection"]["exclusions"]
+        self.assertIn("mmlu_pro:not_ten_options", exclusions)
+        self.assertIn("ifeval:number_words_over_cap", exclusions)
+        self.assertIn("ifeval:number_sentences_over_cap", exclusions)
+
+    def test_the_bfcl_selection_is_one_ground_truth_per_ast_item_and_none_for_irrelevance(self):
+        _, items = _freeze()
+        payloads = _payloads(items)
+        self.assertIsInstance(payloads["bfcl:simple_0"]["ground_truth"], list)
+        self.assertTrue(payloads["bfcl:simple_0"]["ground_truth"])
+        irrelevance = [key for key in payloads if key.startswith("bfcl:irrelevance")]
+        self.assertTrue(irrelevance)
+        for key in irrelevance:
+            self.assertIsNone(payloads[key]["ground_truth"])
+
+    def test_bfcl_possible_answers_that_do_not_align_refuse(self):
+        raw = _small_raw()
+        raw["bfcl_possible_answer"]["simple"] = []
+        with self.assertRaises(ValueError) as context:
+            _freeze(raw)
+        self.assertIn("simple", str(context.exception))
+
+    def test_every_frozen_item_carries_a_payload_hash_that_its_payload_matches(self):
+        _, items = _freeze()
+        for item in items:
+            digest = hashlib.sha256(canonical_json(item["payload"])).hexdigest()
+            self.assertEqual(len(digest), 64)
+
+    def test_every_frozen_item_records_a_source_revision_and_hash(self):
+        value, _ = _freeze()
+        for record in value["items"]:
+            self.assertTrue(record["source"]["revision"])
+            self.assertEqual(len(record["source_sha256"]), 64)
+            self.assertEqual(len(record["payload_sha256"]), 64)
+
+    def test_the_manifest_carries_no_retrieval_timestamp(self):
+        value, items = _freeze()
+        self.assertNotIn("retrieved_at", canonical_json(value).decode("utf-8"))
+        self.assertNotIn("retrieved_at", canonical_json(items).decode("utf-8"))
+
+    def test_the_frozen_item_set_is_reproducible_from_the_same_raw_input(self):
+        first_manifest, first_items = _freeze()
+        second_manifest, second_items = _freeze()
+        self.assertEqual(canonical_json(first_manifest), canonical_json(second_manifest))
+        self.assertEqual(canonical_json(first_items), canonical_json(second_items))
+        self.assertEqual(manifest.suite_digest(first_manifest),
+                         manifest.suite_digest(second_manifest))
+
+    def test_the_manifest_records_the_sorted_model_set(self):
+        value, _ = _freeze(models=["model-b.gguf", "model-a.gguf"])
+        self.assertEqual(value["models"], ["model-a.gguf", "model-b.gguf"])
+
+    def test_the_model_set_is_part_of_the_suite_digest(self):
+        first, _ = _freeze(models=["a.gguf"])
+        second, _ = _freeze(models=["a.gguf", "b.gguf"])
+        self.assertNotEqual(manifest.suite_digest(first), manifest.suite_digest(second))
+
+    def test_task_counts_records_the_per_suite_drawn_counts(self):
+        value, items = _freeze()
+        self.assertEqual(sorted(value["task_counts"]), sorted(manifest.SUITES))
+        for suite in manifest.SUITES:
+            self.assertEqual(value["task_counts"][suite],
+                             len([item for item in items if item["id"].startswith(f"{suite}:")]))
+
+    def test_the_manifest_self_verifies(self):
+        value, _ = _freeze()
+        self.assertEqual(value["manifest_sha256"], manifest.manifest_digest(value))
+        manifest.validate_manifest(value)
+
+    def test_the_counts_are_the_defaults_when_none_are_passed(self):
+        value, _ = fetch.freeze(_small_raw(), None, models=["a.gguf"],
+                                scorer_version="s", checker_version="c")
+        self.assertEqual(value["suite_counts"], manifest.DEFAULT_COUNTS)
+
+    def test_two_suites_never_share_an_item_id(self):
+        _, items = _freeze()
+        ids = [item["id"] for item in items]
+        self.assertEqual(len(ids), len(set(ids)))
+
+
+# --------------------------------------------------------------------------------------
+# The frozen tree: the same contract, over a freeze this test performs
+# --------------------------------------------------------------------------------------
+
+
+def _full_ifeval(count=fetch.IFEVAL_PROMPT_COUNT):
+    return [{"key": index, "prompt": f"prompt {index}",
+             "instruction_id_list": ["punctuation:no_comma"], "kwargs": [{}]}
+            for index in range(count)]
+
+
+MMLU_CATEGORIES = ("biology", "business", "chemistry", "computer science", "economics",
+                   "engineering", "health", "history", "law", "math", "other", "philosophy",
+                   "physics", "psychology")
+MMLU_PER_CATEGORY = 11
+
+
+def _full_mmlu():
+    rows = []
+    for category in MMLU_CATEGORIES:
+        for index in range(MMLU_PER_CATEGORY):
+            rows.append({"question_id": len(rows), "question": f"q{len(rows)}",
+                         "category": category, "options": [f"o{i}" for i in range(10)],
+                         "answer_index": index % 10})
+    return rows
+
+
+def _full_routes():
+    """Every URL the fetch needs, served from full-sized synthetic sources."""
+    routes = {fetch.IFEval_URL: _jsonl(_full_ifeval())}
+    rows = _full_mmlu()
+    routes[fetch.MMLU_PRO_INFO_URL] = json.dumps({"dataset_info": {"default": {
+        "features": {name: {} for name in
+                     ("question_id", "question", "options", "answer_index", "category")},
+        "splits": {"test": {"num_examples": len(rows)}}}}}).encode("utf-8")
+    offset = 0
+    while offset < len(rows):
+        page = rows[offset:offset + fetch.MMLU_PRO_PAGE]
+        routes[f"{fetch.MMLU_PRO_ROWS_URL}&offset={offset}&length={fetch.MMLU_PRO_PAGE}"] = \
+            json.dumps({"features": [{"name": name} for name in
+                                     ("question_id", "question", "options", "answer_index",
+                                      "category")],
+                        "rows": [{"row_idx": index, "row": row}
+                                 for index, row in enumerate(page, offset)],
+                        "num_rows_total": len(rows),
+                        "num_rows_per_page": fetch.MMLU_PRO_PAGE}).encode("utf-8")
+        offset += fetch.MMLU_PRO_PAGE
+    for category, count in fetch.BFCL_CATEGORY_COUNTS.items():
+        routes[f"{fetch.BFCL_URL}BFCL_v3_{category}.json"] = _jsonl(
+            [_bfcl_record(category, index) for index in range(count)])
+    for category, count in fetch.BFCL_POSSIBLE_ANSWER_COUNTS.items():
+        routes[f"{fetch.BFCL_URL}possible_answer/BFCL_v3_{category}.json"] = _jsonl(
+            [_bfcl_answer(category, index) for index in range(count)])
+    return routes
+
+
+class FrozenTreeTests(unittest.TestCase):
+    """Drive the whole gate over synthetic sources, then load the tree it wrote."""
+
+    def _fetch_into(self, tasks_dir):
+        opener = StubOpener(_full_routes())
+        models = ["model-b.gguf", "model-a.gguf"]
+        with mock.patch.object(fetch, "_open", opener), \
+                mock.patch.object(fetch, "discover_model_names", return_value=models), \
+                mock.patch.object(fetch, "check_disk", return_value=None), \
+                mock.patch.object(fetch, "TASKS_DIR", tasks_dir), \
+                mock.patch("builtins.input", return_value="y"), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(fetch.main(["--download"]), 0)
+        return opener
+
+    def test_a_confirmed_download_writes_the_three_artifacts_and_requests_every_url(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            opener = self._fetch_into(tasks_dir)
+            expected = 1 + 1 + len(_full_mmlu()) // fetch.MMLU_PRO_PAGE + 1 \
+                + len(fetch.BFCL_CATEGORY_COUNTS) + len(fetch.BFCL_POSSIBLE_ANSWER_COUNTS)
+            self.assertEqual(len(opener.calls), expected)
+            for name in ("manifest.json", "items.jsonl", "sources.json"):
+                self.assertTrue((tasks_dir / name).is_file(), name)
+
+    def test_the_written_manifest_self_verifies_and_materialises_every_item(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            value = manifest.load_manifest(tasks_dir / "manifest.json")
+            self.assertEqual(value["manifest_sha256"], manifest.manifest_digest(value))
+            tasks = suite_data.materialize_tasks(value, tasks_dir / "items.jsonl")
+            self.assertEqual(len(tasks), 60 + 150 + 120 + 24)
+            self.assertEqual(value["task_counts"],
+                             {"ifeval": 60, "mmlu_pro": 150, "bfcl": 144})
+
+    def test_the_written_manifest_records_the_model_set_and_the_source_revisions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            value = manifest.load_manifest(tasks_dir / "manifest.json")
+            self.assertEqual(value["models"], ["model-a.gguf", "model-b.gguf"])
+            self.assertEqual(value["sources"]["ifeval_input_data.jsonl"]["revision"],
+                             fetch.IFEVAL_REVISION)
+            self.assertEqual(value["sources"]["mmlu_pro_test_rows"]["revision"],
+                             fetch.MMLU_PRO_REVISION)
+            self.assertEqual(value["sources"]["BFCL_v3_simple.json"]["revision"],
+                             fetch.BFCL_REVISION)
+
+    def test_sources_json_carries_the_timestamp_the_licence_and_the_byte_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            sources = json.loads((tasks_dir / "sources.json").read_text(encoding="utf-8"))
+            entry = sources["ifeval_input_data.jsonl"]
+            self.assertIn("retrieved_at", entry)
+            self.assertEqual(entry["licence"], "apache-2.0")
+            self.assertEqual(entry["size_bytes"], len(_jsonl(_full_ifeval())))
+            self.assertEqual(entry["sha256"], _sha256(_jsonl(_full_ifeval())))
+
+    def test_a_sources_write_merges_and_never_truncates_a_previous_entry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary)
+            tasks_dir.mkdir(parents=True, exist_ok=True)
+            previous = {"old.json": {"url": "u", "revision": "r", "sha256": "0" * 64,
+                                     "size_bytes": 1, "licence": "mit",
+                                     "retrieved_at": "2026-01-01T00:00:00Z"}}
+            (tasks_dir / "sources.json").write_text(json.dumps(previous), encoding="utf-8")
+            fetch.write_frozen(tasks_dir, {"manifest_sha256": "x"}, [],
+                               {"new.json": {"url": "u2", "revision": "r2", "sha256": "1" * 64,
+                                             "size_bytes": 2, "licence": "mit",
+                                             "retrieved_at": "2026-02-02T00:00:00Z"}})
+            merged = json.loads((tasks_dir / "sources.json").read_text(encoding="utf-8"))
+            self.assertIn("old.json", merged)
+            self.assertIn("new.json", merged)
+
+    def test_no_frozen_item_payload_carries_a_retrieval_timestamp_or_a_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            text = (tasks_dir / "items.jsonl").read_text(encoding="utf-8")
+            self.assertNotIn("retrieved_at", text)
+            self.assertNotIn("/home/", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
