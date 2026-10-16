@@ -132,9 +132,38 @@ def _bfcl_record(category, index):
     return {
         "id": f"{category}_{index}",
         "question": [[{"role": "user", "content": f"call {category} {index}"}]],
-        "function": [{"name": f"f_{category}_{index}", "description": "",
-                      "parameters": {"type": "object", "properties": {}}}],
+        "function": [{
+            "name": f"f_{category}_{index}",
+            "description": "",
+            # BFCL's own Python-ish type dialect, not JSON Schema: the freeze must translate it.
+            "parameters": {
+                "type": "dict",
+                "properties": {
+                    "where": {"type": "String"},
+                    "count": {"type": "int"},
+                    "amount": {"type": "float"},
+                    "tags": {"type": "Array", "items": {"type": "String"}},
+                    "extra": {"type": "anything_at_all"},
+                },
+                "required": ["where"],
+                "additionalProperties": {"type": "Boolean"},
+            },
+        }],
     }
+
+
+def _type_values(node):
+    """Return every ``"type"`` string anywhere inside a JSON-shaped node."""
+    values = []
+    if isinstance(node, dict):
+        if isinstance(node.get("type"), str):
+            values.append(node["type"])
+        for child in node.values():
+            values.extend(_type_values(child))
+    elif isinstance(node, list):
+        for child in node:
+            values.extend(_type_values(child))
+    return values
 
 
 def _bfcl_answer(category, index):
@@ -688,6 +717,98 @@ class DiscoveryConsolidationTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------------------
+# The BFCL schema translation: BFCL's type dialect -> JSON Schema, at freeze time
+# --------------------------------------------------------------------------------------
+
+
+def _materialize(value, items):
+    """Write ``items`` in the frozen shape and materialise the tasks from ``value``."""
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "items.jsonl"
+        with path.open("w", encoding="utf-8") as stream:
+            for item in items:
+                stream.write(json.dumps(item) + "\n")
+        return suite_data.materialize_tasks(value, path)
+
+
+class BFCLSchemaTranslationTests(unittest.TestCase):
+    def test_every_dialect_name_maps_to_its_json_schema_type(self):
+        for name, schema_type in (
+            ("dict", "object"),
+            ("float", "number"),
+            ("long", "integer"),
+            ("int", "integer"),
+            ("String", "string"),
+            ("str", "string"),
+            ("Boolean", "boolean"),
+            ("bool", "boolean"),
+            ("Array", "array"),
+            ("ArrayList", "array"),
+            ("tuple", "array"),
+            ("list", "array"),
+        ):
+            self.assertEqual(fetch.translate_bfcl_type(name), schema_type, name)
+
+    def test_a_json_schema_name_passes_through_unchanged(self):
+        for name in ("object", "number", "integer", "string", "boolean", "array", "null"):
+            self.assertEqual(fetch.translate_bfcl_type(name), name)
+
+    def test_an_unrecognised_name_has_no_json_schema_type(self):
+        self.assertIsNone(fetch.translate_bfcl_type("anything_at_all"))
+
+    def test_the_mapping_constant_covers_the_measured_dialect(self):
+        for name in ("dict", "float", "long", "String", "Array", "ArrayList", "Boolean",
+                     "tuple", "int", "str", "bool", "list"):
+            self.assertIn(name, fetch.BFCL_TYPE_MAP)
+
+    def test_a_nested_properties_and_items_chain_is_translated(self):
+        mapped = {}
+        dropped = {}
+        schema = {
+            "type": "dict",
+            "properties": {
+                "when": {"type": "dict", "properties": {"iso": {"type": "String"}}},
+                "tags": {"type": "Array", "items": {"type": "float"}},
+                "lookup": {"type": "dict", "additionalProperties": {"type": "Boolean"}},
+            },
+        }
+        translated = fetch.translate_parameters(schema, mapped, dropped)
+        self.assertEqual(translated["type"], "object")
+        self.assertEqual(translated["properties"]["when"]["type"], "object")
+        self.assertEqual(translated["properties"]["when"]["properties"]["iso"]["type"], "string")
+        self.assertEqual(translated["properties"]["tags"]["type"], "array")
+        self.assertEqual(translated["properties"]["tags"]["items"]["type"], "number")
+        self.assertEqual(
+            translated["properties"]["lookup"]["additionalProperties"]["type"], "boolean")
+        self.assertEqual(mapped, {"dict": 3, "String": 1, "Array": 1, "float": 1, "Boolean": 1})
+        self.assertEqual(dropped, {})
+
+    def test_an_unrecognised_type_is_dropped_and_counted_by_name(self):
+        mapped = {}
+        dropped = {}
+        translated = fetch.translate_parameters(
+            {"type": "dict", "properties": {"x": {"type": "mystery"}}}, mapped, dropped)
+        self.assertNotIn("type", translated["properties"]["x"])
+        self.assertEqual(translated["type"], "object")
+        self.assertEqual(dropped, {"mystery": 1})
+        self.assertEqual(mapped, {"dict": 1})
+
+    def test_an_already_json_schema_schema_is_neither_mapped_nor_dropped(self):
+        mapped = {}
+        dropped = {}
+        schema = {"type": "object", "properties": {"x": {"type": "string"}}}
+        translated = fetch.translate_parameters(schema, mapped, dropped)
+        self.assertEqual(translated, schema)
+        self.assertEqual(mapped, {})
+        self.assertEqual(dropped, {})
+
+    def test_translation_does_not_mutate_the_input_schema(self):
+        schema = {"type": "dict", "properties": {"x": {"type": "String"}}}
+        fetch.translate_parameters(schema, {}, {})
+        self.assertEqual(schema, {"type": "dict", "properties": {"x": {"type": "String"}}})
+
+
+# --------------------------------------------------------------------------------------
 # The freeze
 # --------------------------------------------------------------------------------------
 
@@ -840,6 +961,54 @@ class FreezeTests(unittest.TestCase):
         ids = [item["id"] for item in items]
         self.assertEqual(len(ids), len(set(ids)))
 
+    def test_the_bfcl_template_version_names_the_json_schema_translation(self):
+        self.assertEqual(suite_data.PROMPT_TEMPLATE_VERSIONS["bfcl"],
+                         fetch.BFCL_SCHEMA_TRANSLATION_VERSION)
+
+    def test_the_bfcl_prompt_template_version_is_a_suite_digest_component(self):
+        first, _ = _freeze()
+        with mock.patch.dict(suite_data.PROMPT_TEMPLATE_VERSIONS,
+                             {"bfcl": "bfcl-tools-json-schema-v2"}):
+            second, _ = _freeze()
+        self.assertNotEqual(manifest.suite_digest(first), manifest.suite_digest(second))
+
+    def test_the_selection_records_the_schema_translation_counts(self):
+        value, _ = _freeze()
+        record = value["selection"]["bfcl_schema_translation"]
+        self.assertEqual(record["version"], fetch.BFCL_SCHEMA_TRANSLATION_VERSION)
+        self.assertEqual(record["mapped"]["dict"], 7)
+        self.assertEqual(record["mapped"]["String"], 14)
+        self.assertEqual(record["dropped"]["anything_at_all"], 7)
+        # absent-not-zero: a dialect name that never occurred is absent, never 0
+        self.assertNotIn("tuple", record["mapped"])
+        self.assertNotIn("long", record["mapped"])
+        self.assertTrue(all(count > 0 for count in record["mapped"].values()))
+        self.assertTrue(all(count > 0 for count in record["dropped"].values()))
+
+    def test_no_frozen_bfcl_item_carries_a_non_json_schema_type(self):
+        _, items = _freeze()
+        checked = 0
+        for item in items:
+            if not item["id"].startswith("bfcl:"):
+                continue
+            checked += 1
+            values = _type_values(item["payload"]["function"])
+            self.assertTrue(values)
+            self.assertTrue(set(values) <= fetch.JSON_SCHEMA_TYPES, (item["id"], values))
+        self.assertTrue(checked)
+
+    def test_the_openai_tools_wrapper_survives_the_translation(self):
+        value, items = _freeze()
+        tasks = _materialize(value, items)
+        bfcl = [task for task in tasks if task["suite"] == "bfcl"]
+        self.assertTrue(bfcl)
+        for task in bfcl:
+            tool = task["tools"][0]
+            self.assertEqual(tool["type"], "function")
+            self.assertTrue(tool["function"]["name"])
+            self.assertTrue(set(_type_values(tool["function"]["parameters"]))
+                            <= fetch.JSON_SCHEMA_TYPES)
+
 
 # --------------------------------------------------------------------------------------
 # The frozen tree: the same contract, over a freeze this test performs
@@ -934,6 +1103,19 @@ class FrozenTreeTests(unittest.TestCase):
             self.assertEqual(len(tasks), 60 + 150 + 120 + 24)
             self.assertEqual(value["task_counts"],
                              {"ifeval": 60, "mmlu_pro": 150, "bfcl": 144})
+
+    def test_no_frozen_bfcl_item_carries_a_non_json_schema_type_value(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks_dir = Path(temporary) / "capability-suite-v1"
+            self._fetch_into(tasks_dir)
+            value = manifest.load_manifest(tasks_dir / "manifest.json")
+            tasks = suite_data.materialize_tasks(value, tasks_dir / "items.jsonl")
+            bfcl = [task for task in tasks if task["suite"] == "bfcl"]
+            self.assertTrue(bfcl)
+            for task in bfcl:
+                values = _type_values(task["payload"]["function"])
+                self.assertTrue(values, task["id"])
+                self.assertTrue(set(values) <= fetch.JSON_SCHEMA_TYPES, (task["id"], values))
 
     def test_the_written_manifest_records_the_model_set_and_the_source_revisions(self):
         with tempfile.TemporaryDirectory() as temporary:

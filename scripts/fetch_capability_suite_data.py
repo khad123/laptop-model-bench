@@ -143,6 +143,35 @@ LICENCE_IFEVAL = "apache-2.0"
 LICENCE_MMLU_PRO = "mit"
 LICENCE_BFCL = "apache-2.0"
 
+#: The version naming the BFCL type-dialect translation applied at freeze time. It is recorded in
+#: ``selection.bfcl_schema_translation`` and is an implicit part of the protocol change, because
+#: ``capability_suite.data.PROMPT_TEMPLATE_VERSIONS["bfcl"]`` names it and that version is a
+#: ``suite_digest`` component (§9.2): the frozen payload is exactly what is sent, so translating it
+#: at request time would make the sent request a derived artifact.
+BFCL_SCHEMA_TRANSLATION_VERSION = "bfcl-tools-json-schema-v1"
+
+#: BFCL's own Python-ish type names -> the JSON Schema type each means. Anything already a JSON
+#: Schema type name passes through; anything else has its ``"type"`` key dropped, which is valid
+#: permissive JSON Schema rather than a guess, and is counted by original name.
+BFCL_TYPE_MAP: dict[str, str] = {
+    "dict": "object",
+    "float": "number",
+    "int": "integer",
+    "long": "integer",
+    "str": "string",
+    "String": "string",
+    "bool": "boolean",
+    "Boolean": "boolean",
+    "list": "array",
+    "tuple": "array",
+    "Array": "array",
+    "ArrayList": "array",
+}
+#: The JSON Schema type names a BFCL schema value may already carry; these are left untouched.
+JSON_SCHEMA_TYPES = frozenset(
+    {"object", "number", "integer", "string", "boolean", "array", "null"}
+)
+
 #: A disk-planning allowance: the pinned IFEval size, the design's MMLU-Pro parquet size (a lower
 #: bound for the larger rows payload) and the design's ≈1.59 MiB BFCL estimate. It only has to be
 #: honest enough to check the 2 GiB floor before the first request.
@@ -175,12 +204,15 @@ __all__ = [
     "BFCL_CATEGORY_COUNTS",
     "BFCL_POSSIBLE_ANSWER_COUNTS",
     "BFCL_REVISION",
+    "BFCL_SCHEMA_TRANSLATION_VERSION",
+    "BFCL_TYPE_MAP",
     "BFCL_URL",
     "EXPECTED_FETCH_BYTES",
     "IFEVAL_LANGUAGE_MIXED_CAVEAT",
     "IFEVAL_PROMPT_COUNT",
     "IFEVAL_REVISION",
     "IFEval_URL",
+    "JSON_SCHEMA_TYPES",
     "MIN_FREE_GIB",
     "MMLU_PAGE_DELAY_SECONDS",
     "MMLU_PRO_INFO_URL",
@@ -202,6 +234,9 @@ __all__ = [
     "fetch_rows",
     "freeze",
     "main",
+    "translate_bfcl_functions",
+    "translate_bfcl_type",
+    "translate_parameters",
     "write_frozen",
 ]
 
@@ -517,6 +552,86 @@ def discover_model_names(hub: Path | None = None) -> list[str]:
 # --------------------------------------------------------------------------------------
 
 
+def translate_bfcl_type(type_name: str) -> str | None:
+    """Return the JSON Schema type a BFCL dialect name means, or ``None`` when it must be dropped.
+
+    A name already in JSON Schema is returned unchanged, so a caller can leave it alone; an
+    unrecognised name is ``None`` and its ``"type"`` key is dropped rather than guessed at.
+    """
+    if type_name in BFCL_TYPE_MAP:
+        return BFCL_TYPE_MAP[type_name]
+    if type_name in JSON_SCHEMA_TYPES:
+        return type_name
+    return None
+
+
+def translate_parameters(
+    parameters: Any, mapped: dict[str, int], dropped: dict[str, int]
+) -> Any:
+    """Return ``parameters`` with every nested ``"type"`` translated; count by original name.
+
+    Recurses through a schema's ``properties`` (and their nested properties), ``items`` (a schema or
+    a list of schemas) and ``additionalProperties``. ``mapped``/``dropped`` are counters updated in
+    place: a dialect name that was rewritten, and an unrecognised name whose ``"type"`` key was
+    dropped. A name that never occurred is absent from both, never recorded as ``0``; a value that
+    was already JSON Schema is left untouched and counted nowhere. The input is never mutated.
+    """
+    return _translate_schema(parameters, mapped, dropped)
+
+
+def translate_bfcl_functions(
+    functions: Any, mapped: dict[str, int], dropped: dict[str, int]
+) -> Any:
+    """Return a copy of a BFCL ``function`` list with each function's ``parameters`` translated.
+
+    The function's ``name`` and ``description`` are copied verbatim: only type values inside its
+    ``parameters`` schema are rewritten.
+    """
+    if not isinstance(functions, list):
+        return functions
+    translated: list[Any] = []
+    for function in functions:
+        if not isinstance(function, dict):
+            translated.append(function)
+            continue
+        entry = dict(function)
+        if "parameters" in function:
+            entry["parameters"] = _translate_schema(function["parameters"], mapped, dropped)
+        translated.append(entry)
+    return translated
+
+
+def _translate_schema(node: Any, mapped: dict[str, int], dropped: dict[str, int]) -> Any:
+    """Recursively translate one schema node, returning a new object and updating the counters."""
+    if not isinstance(node, dict):
+        return node
+    result = dict(node)
+    value = result.get("type")
+    if isinstance(value, str):
+        replacement = translate_bfcl_type(value)
+        if replacement is None:
+            del result["type"]
+            dropped[value] = dropped.get(value, 0) + 1
+        elif replacement != value:
+            result["type"] = replacement
+            mapped[value] = mapped.get(value, 0) + 1
+    properties = result.get("properties")
+    if isinstance(properties, dict):
+        result["properties"] = {
+            name: _translate_schema(schema, mapped, dropped)
+            for name, schema in properties.items()
+        }
+    items = result.get("items")
+    if isinstance(items, dict):
+        result["items"] = _translate_schema(items, mapped, dropped)
+    elif isinstance(items, list):
+        result["items"] = [_translate_schema(entry, mapped, dropped) for entry in items]
+    additional = result.get("additionalProperties")
+    if isinstance(additional, dict):
+        result["additionalProperties"] = _translate_schema(additional, mapped, dropped)
+    return result
+
+
 def freeze(
     raw: dict[str, Any],
     counts: dict[str, int] | None = None,
@@ -540,6 +655,8 @@ def freeze(
 
     catalogue: dict[str, dict[str, Any]] = {}
     candidates: dict[str, dict[str, list[str]]] = {suite: {} for suite in manifest.SUITES}
+    bfcl_mapped: dict[str, int] = {}
+    bfcl_dropped: dict[str, int] = {}
 
     ifeval_exclusions = {
         "ifeval:language_only": 0,
@@ -609,7 +726,8 @@ def freeze(
                 raise ValueError(f"BFCL item {category}_{index} has no ground truth")
             _add(catalogue, candidates["bfcl"], f"bfcl:{category}_{index}", "bfcl", [category],
                  {"question": copy.deepcopy(record["question"]),
-                  "function": copy.deepcopy(record["function"]),
+                  "function": translate_bfcl_functions(record["function"], bfcl_mapped,
+                                                       bfcl_dropped),
                   "ground_truth": copy.deepcopy(ground_truth),
                   "tool_calls": category != BFCL_IRRELEVANCE},
                  _source_record(BFCL_REPO, BFCL_REVISION, f"BFCL_v3_{category}.json", index,
@@ -675,6 +793,11 @@ def freeze(
             },
             "caveats": {
                 "ifeval:language_mixed_kept": IFEVAL_LANGUAGE_MIXED_CAVEAT,
+            },
+            "bfcl_schema_translation": {
+                "version": BFCL_SCHEMA_TRANSLATION_VERSION,
+                "mapped": {name: bfcl_mapped[name] for name in sorted(bfcl_mapped)},
+                "dropped": {name: bfcl_dropped[name] for name in sorted(bfcl_dropped)},
             },
         },
         "sources": dict(sources),

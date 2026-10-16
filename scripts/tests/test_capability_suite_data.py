@@ -220,7 +220,7 @@ class MaterializeTasksTests(unittest.TestCase):
             {
                 "ifeval": "ifeval-verbatim-v1",
                 "mmlu_pro": "mmlu-pro-zero-shot-letter-v1",
-                "bfcl": "bfcl-tools-v1",
+                "bfcl": "bfcl-tools-json-schema-v1",
             },
         )
         self.assertEqual(data.OUTPUT_TOKEN_CAPS, {"ifeval": 512, "mmlu_pro": 64, "bfcl": 256})
