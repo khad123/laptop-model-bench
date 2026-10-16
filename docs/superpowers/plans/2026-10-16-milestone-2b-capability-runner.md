@@ -61,7 +61,7 @@ Three more constraints bind every task, and they are what keep this subsystem fr
 
 - **One implementation of every shared rule.** `parse_meminfo`, `parse_vmstat`, `parse_vmhwm`, `page_size`, `check_contention`, `guard_unchanged`, `merge_provenance`, `atomic_write_json`, `model_entry`, `sha256_of`, `completed_task_ids`, `repair_truncated_tail`, `canonical_json`, `llama_server_command`, `OutputLoopDetector` and `read_cpu_temperature_c` are **imported**. A task that adds a second copy of any of them has failed review (§4's "two implementations of the same measurement" anti-goal), and Task 3 and Task 4 accordingly contain tests that assert *object identity*, not merely equal behaviour.
 - **The frozen manifest is the contract.** `tasks/capability-suite-v1/manifest.json` is self-verifying (`manifest_sha256 == manifest_digest(value)`), the loader re-hashes every payload and refuses on mismatch, and the recorded `suite_digest` is a pure function of the manifest. Nothing downstream may read a source file, resolve an upstream path, or touch the network.
-- **`scripts/standard100/worker.py` may gain three additive keys, and only three.** `build_chat_request` gains an optional `tools`/`tool_choice` and an optional `output_token_cap` override; `generate_one` returns two more keys (`tool_calls`, `finish_reason`). No Standard-100 task carries `tools` or `output_token_cap` and no existing test pins the returned key *set*, so every Standard-100 request body and every existing assertion is byte-identical — pinned by a new test, never by weakening an old one. A second HTTP client was rejected: §4 forbids it.
+- **`scripts/standard100/worker.py` may gain four additive keys, and only four** (the fourth is authorized by the 2026-10-16 revision note's per-model sampling override — see R64). `build_chat_request` gains an optional `tools`/`tool_choice`, an optional `output_token_cap` override, and an optional per-task `sampling` override that rewrites only the two sampling keys the frozen body already carries (`temperature`, `top_p`); `generate_one` returns two more keys (`tool_calls`, `finish_reason`). No Standard-100 task carries `tools`, `output_token_cap` or `sampling` and no existing test pins the returned key *set*, so every Standard-100 request body and every existing assertion is byte-identical — pinned by a new test, never by weakening an old one. A second HTTP client was rejected: §4 forbids it.
 
 ### Baseline measured on this tree (2026-10-16)
 
@@ -1109,9 +1109,9 @@ git commit -m "feat(capability): score MMLU-Pro, and leave IFEval and BFCL visib
 **Interfaces:**
 - Consumes: `external_benchmark_runner.llama_binary(name) -> Path`, `.reserve_port() -> int`, `.wait_for_server(port, process, timeout=180.0) -> None`, `.llama_server_command(model, alias, port, context, threads) -> list[str]`, `.model_id(path) -> str`; `standard100.worker.build_chat_request(task, model_alias) -> dict[str, Any]`, `.generate_one(base_url, task, timeout_seconds, model_alias="standard100") -> dict[str, Any]`; `loop_detection.OutputLoopDetector`, `loop_detection.LoopMatch`; `capability_suite.telemetry.PidSampler`, `.cpu_temperature_c`; `capability_suite.checkpoint.append_record`, `.settings_fingerprint`, `.ResumeKey`; `capability_suite.scoring.score_item`, `.artifact_marker`, `.UNSCORED_FAILURE_TYPE`; `capability_suite.data.materialize_tasks`, `.suite_tasks`.
 - Produces `server.py`:
-  - `DEFAULT_LOAD_MODE = "auto"`, `JINJA_FLAG = "--jinja"`, `LOAD_MODE_FLAG = "-lm"`
-  - `llama_server_command(model: Path, alias: str, port: int, context: int, threads: int, *, cache_prompt: bool = True, load_mode: str = DEFAULT_LOAD_MODE) -> list[str]`
-  - `class ServerSession` with `__init__(self, model: Path, alias: str, port: int, context: int, threads: int, log_path: Path, *, cache_prompt: bool = True, load_mode: str = DEFAULT_LOAD_MODE)`, `start() -> None`, `stop() -> None`, `restart() -> None`, `base_url -> str` (property), `pid -> int` (property), `argv -> list[str]` (property), `settings() -> dict[str, Any]`
+  - `DEFAULT_LOAD_MODE = "auto"`, `JINJA_FLAG = "--jinja"`, `LOAD_MODE_FLAG = "-lm"`, `SAMPLING_FLAGS = {"temperature": "--temp", "top_p": "--top-p", "top_k": "--top-k", "repetition_penalty": "--repeat-penalty"}`
+  - `llama_server_command(model: Path, alias: str, port: int, context: int, threads: int, *, cache_prompt: bool = True, load_mode: str = DEFAULT_LOAD_MODE, sampling: dict[str, Any] | None = None) -> list[str]`
+  - `class ServerSession` with `__init__(self, model: Path, alias: str, port: int, context: int, threads: int, log_path: Path, *, cache_prompt: bool = True, load_mode: str = DEFAULT_LOAD_MODE, sampling: dict[str, Any] | None = None)`, `start() -> None`, `stop() -> None`, `restart() -> None`, `base_url -> str` (property), `pid -> int` (property), `argv -> list[str]` (property), `settings() -> dict[str, Any]`
 - Produces `engine.py`:
   - `TOOL_FALLBACK_VERSION = "tool-fallback-json-v1"`
   - `parse_tool_calls(content: str) -> list[dict[str, Any]] | None`
@@ -1135,6 +1135,10 @@ class CapabilityAdditionsTests(unittest.TestCase):
     def test_generate_one_still_returns_the_standard_100_keys(self):
         # response / prompt_tokens / generation_tokens_per_second are unchanged, and the two
         # new keys (tool_calls, finish_reason) are None for a content-only response
+
+    def test_a_task_with_a_sampling_override_rewrites_only_the_frozen_sampling_keys(self):
+        # temperature/top_p take the override's values; every other key, and the key set itself,
+        # stay the frozen body's — and a task without "sampling" is byte-identical (R64)
 ```
 
 `scripts/tests/test_capability_suite_engine.py`:
@@ -1161,6 +1165,28 @@ class CommandTests(unittest.TestCase):
     def test_the_never_exists_no_mmap_flag_is_not_passed(self):
         # build 11200 rejects --no-mmap (measured); the load mode is -lm
         self.assertNotIn("--no-mmap", server.llama_server_command(model, "m", 1, 4096, 4))
+
+    def test_a_sampling_override_replaces_the_temperature_and_never_duplicates_it(self):
+        # R64: a second --temp would make the recorded argv ambiguous
+        argv = server.llama_server_command(model, "m", 1, 4096, 4,
+                                           sampling={"temperature": 0.1, "top_k": 50,
+                                                     "repetition_penalty": 1.05})
+        self.assertEqual(argv.count("--temp"), 1)
+        self.assertEqual(argv[argv.index("--temp") + 1], "0.1")
+        self.assertEqual(argv[argv.index("--top-k") + 1], "50")
+        self.assertEqual(argv[argv.index("--repeat-penalty") + 1], "1.05")
+
+    def test_no_sampling_override_leaves_the_frozen_argv_untouched(self):
+        # exactly one --temp at the frozen 0, and neither extra flag present
+        argv = server.llama_server_command(model, "m", 1, 4096, 4)
+        self.assertEqual(argv.count("--temp"), 1)
+        self.assertEqual(argv[argv.index("--temp") + 1], "0")
+        self.assertNotIn("--top-k", argv)
+        self.assertNotIn("--repeat-penalty", argv)
+
+    def test_the_sampling_override_is_recorded_in_the_settings(self):
+        # design 9.3 / 9.7: the settings block states what actually ran
+        ...
 
 
 class ServerSettingsTests(unittest.TestCase):
@@ -1261,6 +1287,14 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'capability_suite.serve
 - [ ] **Step 3: Implement the session and the item loop**
 
 **The command.** `llama_server_command` **calls** `external.llama_server_command(model, alias, port, context, threads)` and appends `--jinja`, `-lm <load_mode>` and, only when `cache_prompt` is false, `--no-cache-prompt`. One base argv builder, one extension. It must **not** pass `--tools` (that enables the server's built-in agent tools, a different feature — resolution 10) and must **not** pass `--no-mmap` (build 11200 rejects it — resolution 9). `ServerSession.argv` returns that list and `ServerSession.settings()` returns `{"argv": argv, "threads":…, "context":…, "ngl": 0, "parallel": 1, "temperature": 0, "seed": 42, "reasoning": "off", "jinja": True, "cache_prompt": cache_prompt, "load_mode": load_mode, "host": "127.0.0.1", "port": port, "alias": alias}`; the test asserts `settings()["argv"] == argv` so the recorded settings can never drift from what ran.
+
+**The per-model sampling override (R64, authorized by the binding 2026-10-16 revision note).** Jamba and LFM2.5 must be re-tested with Liquid's corrected sampling (`temp 0.1, top_k 50, repetition_penalty 1.05`) so the re-test is a controlled change and not a re-roll. The plan's original seam could not express this — `external.llama_server_command` hardcodes `--temp 0` and `build_chat_request` hardcodes `"temperature": 0` — so this is the plan defect the revision note told us to fix before Task 6. The fix, in three parts, one dict:
+
+1. `sampling` is a dict keyed by the four names in `SAMPLING_FLAGS`. When it is not `None`, `llama_server_command` **replaces the value** of the base builder's `--temp` in place (never appends a second `--temp` — a duplicated flag would make the recorded argv ambiguous) and appends `--top-p`/`--top-k`/`--repeat-penalty` for whichever of those keys the dict names.
+2. `build_chat_request` rewrites **only the two sampling keys the frozen body already carries** — `temperature` and `top_p` — from `task["sampling"]`. It must not introduce body keys the build has not been verified to accept, and it must not omit `seed` (a reproducible seed still matters at a non-zero temperature). Because the body and the argv state the same value, it does not matter which layer wins.
+3. `ServerSession.settings()` records `"sampling": sampling` verbatim, and `run_one_model` injects `{**task, "sampling": settings["sampling"]}` into each item when the override is present, so **the request actually sent** is the recorded one. A task without `sampling` produces a byte-identical Standard-100 body and an argv with no added flags — pinned by tests in both directions.
+
+Task 7 owns the override *table* (keyed by the model file, with §20's values) and the per-model effective settings; Task 6 owns only that the seam can express, apply and record one.
 
 **The three additive keys in `standard100/worker.py`.** `build_chat_request` gains two conditionals: `if task.get("tools"): body["tools"] = task["tools"]` and `body["tool_choice"] = task.get("tool_choice", "auto")`; and `body["max_tokens"] = task.get("output_token_cap") or OUTPUT_TOKEN_CAPS.get(category, 384)`. `generate_one` adds `"tool_calls": message.get("tool_calls")` and `"finish_reason": choices[0].get("finish_reason")`. Every one is inert for Standard-100 because no task carries `tools` or `output_token_cap` and the returned key set is never asserted; the appended test asserts the exact Standard-100 body, so an accidental change to the frozen path fails immediately.
 
