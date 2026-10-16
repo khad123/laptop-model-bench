@@ -211,6 +211,7 @@ def run_one_model(
     checkpoint_path = run_dir / checkpoint.CHECKPOINT_NAME
     alias = settings.get("alias") or external.model_id(model)
     sampling = settings.get("sampling")
+    server_flags = settings.get("server_flags")
     started = time.monotonic()
 
     completed = checkpoint.completed_task_ids(checkpoint_path, key)
@@ -248,6 +249,7 @@ def run_one_model(
                 cache_prompt=settings.get("cache_prompt", True),
                 load_mode=settings.get("load_mode", DEFAULT_LOAD_MODE),
                 sampling=sampling,
+                server_flags=server_flags,
             )
             session.start()
             sampler = PidSampler(session.pid)

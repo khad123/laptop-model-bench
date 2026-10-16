@@ -145,6 +145,26 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.llama_server_command(MODEL, "m", 1, 4096, 4, sampling={"min_p": 0.1})
 
+    def test_server_flags_are_appended_after_the_frozen_profile_exactly_once(self):
+        base = server.llama_server_command(MODEL, "m", 1, 4096, 4)
+        argv = server.llama_server_command(MODEL, "m", 1, 4096, 4,
+                                           server_flags=("--reasoning-format", "none"))
+        self.assertEqual(argv, base + ["--reasoning-format", "none"])
+        self.assertEqual(argv.count("--reasoning-format"), 1)
+
+    def test_no_server_flags_leaves_the_frozen_argv_untouched(self):
+        self.assertEqual(server.llama_server_command(MODEL, "m", 1, 4096, 4),
+                         server.llama_server_command(MODEL, "m", 1, 4096, 4, server_flags=None))
+        self.assertNotIn("--reasoning-format",
+                         server.llama_server_command(MODEL, "m", 1, 4096, 4))
+
+    def test_the_server_flags_are_recorded_in_the_settings(self):
+        # design 9.3 / 9.7: the settings block states what actually ran, verbatim
+        session = server.ServerSession(MODEL, "m", 8080, 4096, 4, Path("/tmp/unused-server.log"),
+                                       server_flags=["--reasoning-format", "none"])
+        self.assertEqual(session.settings()["server_flags"], ["--reasoning-format", "none"])
+        self.assertEqual(session.argv[-2:], ["--reasoning-format", "none"])
+
 
 class ServerSettingsTests(unittest.TestCase):
     def test_the_recorded_settings_block_is_the_argv_verbatim(self):
@@ -172,6 +192,12 @@ class ServerSettingsTests(unittest.TestCase):
             "alias": "alias",
             "sampling": None,
         })
+
+    def test_a_session_without_server_flags_is_byte_identical_to_today(self):
+        # a model with no override must produce today's settings exactly: no server_flags key
+        session = server.ServerSession(MODEL, "m", 8080, 4096, 4, Path("/tmp/unused.log"))
+        self.assertNotIn("server_flags", session.settings())
+        self.assertEqual(session.settings()["argv"], session.argv)
 
     def test_the_base_url_and_the_absent_pid(self):
         session = server.ServerSession(MODEL, "m", 8080, 4096, 4, Path("/tmp/unused.log"))
@@ -395,6 +421,7 @@ class _FakeSession:
     def __init__(self, model, alias, port, context, threads, log_path, **kwargs):
         self.alias = alias
         self.port = port
+        self.kwargs = kwargs
         self.base_url = f"http://127.0.0.1:{port}"
         self.pid = 4242
         self.restarts = 0
@@ -667,6 +694,21 @@ class ModelBlockTests(ModelTestCase):
         sent = generator.call_args[0][1]
         self.assertNotIn("sampling", sent)
         self.assertEqual(sent, task)
+
+    def test_the_server_flags_reach_the_session_the_engine_starts(self):
+        flags = ["--reasoning-format", "none"]
+        self._run(
+            [_task("ifeval", 1)],
+            settings={"context": 4096, "threads": 4, "task_timeout_seconds": 180,
+                      "server_flags": flags},
+        )
+        session = _FakeSession.instances[-1]
+        self.assertEqual(session.kwargs.get("server_flags"), flags)
+
+    def test_a_model_without_server_flags_starts_the_session_without_them(self):
+        self._run([_task("ifeval", 1)])
+        session = _FakeSession.instances[-1]
+        self.assertIsNone(session.kwargs.get("server_flags"))
 
     def test_the_timeout_defaults_to_the_plans_600_seconds(self):
         # a slow model needs ~155 s for one capped IFEval item; 180 s would falsely fail it

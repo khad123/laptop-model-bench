@@ -41,6 +41,13 @@ settings drive three things that must agree: the server argv (the engine already
 :class:`capability_suite.checkpoint.ResumeKey` -- so a model can never resume across two sampling
 configurations.
 
+**The per-model server flags (R64, generalised).** :data:`PER_MODEL_SERVER_FLAGS` names the models
+whose generation the frozen profile would lose to ``reasoning_content`` (Jamba and Ministral; Gemma
+stays broken). :func:`effective_settings` adds a ``server_flags`` entry for a named model and **no**
+``server_flags`` key otherwise -- the same seam as ``sampling``, so a model with no override keeps a
+byte-identical :func:`settings_fingerprint` and the same three things still agree: the argv the
+engine builds, the recorded fingerprint and the resume key.
+
 **Run identity (§8.1).** ``suite_digest`` is the comparability key and ``manifest_digest`` the resume
 key; ``run_id`` is minted by :func:`dashboard.identity.mint_run_id` and persisted, so a resumed run
 reuses its recorded id and never mints a second one. The pilot's smaller counts are a different run,
@@ -107,6 +114,15 @@ PER_MODEL_SAMPLING: dict[str, dict[str, Any]] = {
     },
 }
 
+#: The two models whose whole generation lands in ``reasoning_content`` under the frozen profile,
+#: keyed by model **file name**. ``--reasoning-format none`` makes llama.cpp return it in
+#: ``content`` instead, which is what the frozen protocol reads. Gemma is deliberately absent: its
+#: raw ``/v1/completions`` output is empty too, so no server flag can rescue it.
+PER_MODEL_SERVER_FLAGS: dict[str, tuple[str, ...]] = {
+    "jamba-reasoning-3b-Q4_K_M.gguf": ("--reasoning-format", "none"),
+    "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf": ("--reasoning-format", "none"),
+}
+
 #: The statuses a model block may carry when it did not complete.
 REFUSED_STATUS = "refused_contended"
 FILE_CHANGED_STATUS = "aborted_file_changed"
@@ -124,6 +140,7 @@ __all__ = [
     "DEFAULT_THREADS",
     "MIN_FREE_GIB",
     "PER_MODEL_SAMPLING",
+    "PER_MODEL_SERVER_FLAGS",
     "build_parser",
     "build_settings",
     "check_contention",
@@ -196,10 +213,11 @@ def choose_models(
 
 
 def effective_settings(model: Path | str, settings: dict[str, Any]) -> dict[str, Any]:
-    """Return a model's effective settings: the base settings plus its sampling override (R68).
+    """Return a model's effective settings: the base settings plus its overrides (R68).
 
-    A model the table does not name gets **no** ``sampling`` key at all -- not ``None`` -- so its
-    ``settings_fingerprint`` is byte-identical to what it would have been before the ruling.
+    A model the table does not name gets **no** ``sampling`` and **no** ``server_flags`` key at
+    all -- not ``None`` -- so its ``settings_fingerprint`` is byte-identical to what it would have
+    been before the ruling.
     """
     name = Path(model).name
     effective = dict(settings)
@@ -208,6 +226,11 @@ def effective_settings(model: Path | str, settings: dict[str, Any]) -> dict[str,
         effective.pop("sampling", None)
     else:
         effective["sampling"] = dict(sampling)
+    server_flags = PER_MODEL_SERVER_FLAGS.get(name)
+    if server_flags is None:
+        effective.pop("server_flags", None)
+    else:
+        effective["server_flags"] = list(server_flags)
     return effective
 
 

@@ -18,7 +18,10 @@ re-tested with Liquid's corrected sampling as a controlled change rather than a 
 **``settings()`` states what ran.** :attr:`ServerSession.argv` returns the exact command
 :meth:`ServerSession.start` hands to ``Popen``, and :meth:`ServerSession.settings` embeds that same
 list under ``"argv"`` and the override verbatim under ``"sampling"``, so the recorded settings
-cannot drift from the process (§9.3, §9.7).
+cannot drift from the process (§9.3, §9.7). ``server_flags`` are the same seam for whole argv flags
+(``--reasoning-format none`` for Jamba and Ministral): appended after the frozen profile, recorded
+verbatim under ``"server_flags"``, and **absent** from ``settings()`` -- not ``None`` -- when the
+model carries none, so an unflagged model's recorded settings are byte-identical to before.
 """
 
 from __future__ import annotations
@@ -62,12 +65,14 @@ def llama_server_command(
     cache_prompt: bool = True,
     load_mode: str = DEFAULT_LOAD_MODE,
     sampling: dict[str, Any] | None = None,
+    server_flags: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     """Return the frozen-profile argv plus the capability runner's own flags.
 
     The base list is ``external.llama_server_command``'s, extended rather than re-derived. A
     sampling override replaces the frozen ``--temp`` value in place and appends the flags the dict
-    names; an unknown key refuses rather than being silently dropped (R43).
+    names; an unknown key refuses rather than being silently dropped (R43). ``server_flags`` are
+    appended verbatim after the frozen profile -- once, never twice.
     """
     command = list(external.llama_server_command(model, alias, port, context, threads))
     if sampling:
@@ -82,6 +87,8 @@ def llama_server_command(
     command.extend([JINJA_FLAG, LOAD_MODE_FLAG, load_mode])
     if not cache_prompt:
         command.append("--no-cache-prompt")
+    if server_flags:
+        command.extend(server_flags)
     return command
 
 
@@ -114,6 +121,7 @@ class ServerSession:
         cache_prompt: bool = True,
         load_mode: str = DEFAULT_LOAD_MODE,
         sampling: dict[str, Any] | None = None,
+        server_flags: list[str] | tuple[str, ...] | None = None,
     ):
         self.model = Path(model)
         self.alias = alias
@@ -124,6 +132,7 @@ class ServerSession:
         self.cache_prompt = cache_prompt
         self.load_mode = load_mode
         self.sampling = sampling
+        self.server_flags = server_flags
         self.process: subprocess.Popen | None = None
         self.handle: Any = None
 
@@ -139,6 +148,7 @@ class ServerSession:
             cache_prompt=self.cache_prompt,
             load_mode=self.load_mode,
             sampling=self.sampling,
+            server_flags=self.server_flags,
         )
 
     @property
@@ -185,8 +195,8 @@ class ServerSession:
         self.start()
 
     def settings(self) -> dict[str, Any]:
-        """Return §9.7's settings block: the argv verbatim, the profile, and the override."""
-        return {
+        """Return §9.7's settings block: the argv verbatim, the profile, and the overrides."""
+        payload = {
             "argv": self.argv,
             "threads": self.threads,
             "context": self.context,
@@ -203,3 +213,8 @@ class ServerSession:
             "alias": self.alias,
             "sampling": self.sampling,
         }
+        # Only a model that actually carried server flags records a key: a session with none must
+        # stay byte-identical to what it was before the seam existed.
+        if self.server_flags is not None:
+            payload["server_flags"] = self.server_flags
+        return payload

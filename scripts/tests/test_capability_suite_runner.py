@@ -913,6 +913,80 @@ class SamplingOverrideTests(RunnerTestCase):
                 )
 
 
+class ServerFlagsOverrideTests(RunnerTestCase):
+    """R64 generalised: the per-model server-flags seam, keyed by model file name."""
+
+    def test_the_per_model_table_names_exactly_the_two_models(self):
+        self.assertEqual(
+            set(runner.PER_MODEL_SERVER_FLAGS),
+            {"jamba-reasoning-3b-Q4_K_M.gguf", "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"},
+        )
+        for flags in runner.PER_MODEL_SERVER_FLAGS.values():
+            self.assertEqual(tuple(flags), ("--reasoning-format", "none"))
+
+    def test_a_named_model_gets_the_flags_and_an_unnamed_model_gets_no_key(self):
+        settings = {"context": 4096, "threads": 4}
+        named = runner.effective_settings("Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", settings)
+        self.assertEqual(list(named["server_flags"]), ["--reasoning-format", "none"])
+        unnamed = runner.effective_settings("Some-Other-Model.gguf", settings)
+        self.assertNotIn("server_flags", unnamed)
+
+    def test_the_base_settings_never_carry_server_flags(self):
+        args = runner.build_parser().parse_args(["--all"])
+        self.assertNotIn("server_flags", runner.build_settings(args, self.counts))
+
+    def test_an_unnamed_model_fingerprints_identically_to_before_the_ruling(self):
+        settings = {"context": 4096, "threads": 4, "counts": dict(self.counts)}
+        effective = runner.effective_settings("Some-Other-Model.gguf", settings)
+        self.assertEqual(checkpoint.settings_fingerprint(effective),
+                         checkpoint.settings_fingerprint(settings))
+
+    def test_the_two_named_models_fingerprint_differently_from_their_pre_fix_value(self):
+        base = {"context": 4096, "threads": 4, "counts": dict(self.counts)}
+        jamba_pre = {**base, "sampling": {"temperature": 0.1, "top_k": 50,
+                                          "repetition_penalty": 1.05}}
+        for name, pre in (
+            ("jamba-reasoning-3b-Q4_K_M.gguf", jamba_pre),
+            ("Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf", dict(base)),
+        ):
+            effective = runner.effective_settings(name, base)
+            self.assertNotEqual(checkpoint.settings_fingerprint(effective),
+                                checkpoint.settings_fingerprint(pre), name)
+
+    def test_the_same_effective_settings_drive_the_argv_and_the_resume_key(self):
+        model = self.cache / "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"
+        model.write_bytes(b"model")
+        _, engine_fake, _ = self._sweep([model])
+        call = engine_fake.calls[0]
+        flags = call["settings"]["server_flags"]
+        self.assertEqual(list(flags), ["--reasoning-format", "none"])
+        self.assertEqual(call["key"].settings_fingerprint,
+                         checkpoint.settings_fingerprint(call["settings"]))
+        argv = server.llama_server_command(model, "alias", 8080, 4096, 4, server_flags=flags)
+        self.assertEqual(argv[-2:], ["--reasoning-format", "none"])
+        self.assertEqual(argv.count("--reasoning-format"), 1)
+
+    def test_a_named_model_never_resumes_across_two_server_flag_configurations(self):
+        model = self.cache / "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"
+        model.write_bytes(b"model")
+        run_id = "fixed-run-id"
+        with mock.patch.object(identity, "mint_run_id", mock.Mock(return_value=run_id)):
+            self._sweep([model])
+            model_json = (self._protocol() / identity.RUNS_DIR / run_id
+                          / external.model_id(model) / checkpoint.MODEL_JSON_NAME)
+            recorded = json.loads(model_json.read_text(encoding="utf-8"))
+            self.assertEqual(
+                recorded["settings_fingerprint"],
+                checkpoint.settings_fingerprint(runner.effective_settings(model, self.settings)),
+            )
+            with self.assertRaises(ValueError):
+                self._sweep(
+                    [model], resume=True,
+                    patches=[mock.patch.object(runner, "effective_settings",
+                                               lambda path, base: dict(base))],
+                )
+
+
 class SubsampleIntegrationTests(RunnerTestCase):
     """R72: a shrunk count runs only the drawn tasks, and the plan prints the drawn counts."""
 
