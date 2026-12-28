@@ -39,12 +39,30 @@ def run(identifier="pilot-1", model="Qwen3.5-2B", threads=4):
     }
 
 
-def tuning_run(identifier="tuning-1"):
+def tuning_conditions(environment_class="normal-use", browser=True, opencode=True):
+    return {
+        "environment_class": environment_class,
+        "background": {
+            "chatgpt_browser_voice": browser, "opencode": opencode,
+            "other_running": True, "other_count": 31,
+        },
+        "available_ram_bytes": 3_000_000_000, "swap_used_bytes": 0,
+        "swap_total_bytes": 1_000_000_000, "cpu_load": [0.4, 0.3, 0.2],
+        "power_profile": "performance", "idle_temp_c": 62.0,
+    }
+
+
+def tuning_run(identifier="tuning-1", environment_class="normal-use"):
     def trial(threads, decision, reason=None, decode=8.0, temperature=70.0):
         return {
             "phase": "generation", "spec": {"threads": threads, "threads_batch": threads},
             "decision": decision, "reason": reason, "peak_temp_c": temperature,
             "min_available_bytes": 2_000_000_000, "power_profile": "performance",
+            "conditions": tuning_conditions(
+                environment_class,
+                browser=environment_class == "normal-use",
+                opencode=environment_class == "normal-use",
+            ),
             "metrics": {"primary": {
                 "ttft_ms": 120.0, "prefill_tps": 50.0, "decode_tps": decode,
                 "sustained_decode_tps": decode, "performance_retention": 0.97,
@@ -62,7 +80,8 @@ def tuning_run(identifier="tuning-1"):
         "device": {"cpu": "Intel i5-8350U", "logical_cpus": 8,
                    "ram_bytes": 7_400_000_000, "graphics": "Intel UHD 620"},
         "settings": {"context": 4096, "batch": 512, "ubatch": 128},
-        "policy": {"thermal_cutoff_c": 95, "cooldown_target_c": 75},
+        "environment_class": environment_class,
+        "policy": {"thermal_cutoff_c": 85, "sustained_target_c": 80, "cooldown_target_c": 75},
         "trials": [accepted, faster, stopped],
         "recommendations": {
             "fastest_sustainable": {
@@ -87,6 +106,21 @@ class ReportTests(unittest.TestCase):
         self.assertIn("fastest sustainable", text)
         self.assertIn("balanced / cool", text)
         self.assertIn("never counted as a verified preset", text)
+
+    def test_normal_use_and_clean_baseline_are_visibly_distinct(self):
+        normal = tuning_run("normal", "normal-use")
+        clean = tuning_run("clean", "clean-baseline")
+        text = report.render([normal, clean], "")
+        self.assertIn("**Normal use**", text)
+        self.assertIn("**Clean baseline**", text)
+        self.assertIn("ChatGPT/browser/voice: yes", text)
+        self.assertIn("ChatGPT/browser/voice: no", text)
+        self.assertIn("OpenCode: yes", text)
+        self.assertIn("OpenCode: no", text)
+        self.assertIn("available RAM", text)
+        self.assertIn("swap", text)
+        self.assertIn("CPU load", text)
+        self.assertIn("idle 62.0 °C", text)
 
     def test_tuning_without_verified_trials_makes_no_recommendation(self):
         record = tuning_run()

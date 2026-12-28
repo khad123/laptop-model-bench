@@ -116,6 +116,15 @@ def tuning_lines(run):
     policy = run.get("policy", {})
     outcome = run.get("outcome", {})
     errors = outcome.get("errors") or []
+    trials = run.get("trials", [])
+    condition = next((t.get("conditions") for t in trials if t.get("conditions")), {})
+    environment = run.get("environment_class") or condition.get("environment_class")
+    environment_label = {
+        "normal-use": "Normal use", "clean-baseline": "Clean baseline",
+    }.get(environment, "Unclassified")
+    background = condition.get("background", {})
+    yes_no = lambda value: "yes" if value else "no"
+    loads = condition.get("cpu_load") or []
     lines = [
         f"## {model.get('name', run['run_id'])} — {run.get('recorded_at', '')}",
         "",
@@ -127,10 +136,19 @@ def tuning_lines(run):
         f"binary sha256 `{runtime.get('sha256', '—')}`",
         f"- Device: {device.get('cpu', '—')}, {device.get('logical_cpus', '—')} logical CPUs, "
         f"{gib(device.get('ram_bytes'))} RAM, graphics {device.get('graphics', '—')}",
+        f"- Recorded conditions: **{environment_label}**; "
+        f"ChatGPT/browser/voice: {yes_no(background.get('chatgpt_browser_voice'))}; "
+        f"OpenCode: {yes_no(background.get('opencode'))}; other background processes: "
+        f"{background.get('other_count', '—')}; available RAM "
+        f"{gib(condition.get('available_ram_bytes'))}; swap used "
+        f"{gib(condition.get('swap_used_bytes'))} of {gib(condition.get('swap_total_bytes'))}; "
+        f"CPU load {'/'.join(str(x) for x in loads) or '—'}; power profile "
+        f"{condition.get('power_profile', '—')}; idle {number(condition.get('idle_temp_c'))} °C.",
         f"- Fixed settings for this sweep: context {settings.get('context', '—')}, "
         f"batch {settings.get('batch', '—')}, ubatch {settings.get('ubatch', '—')}. "
         "Context, batch and thinking settings were not varied here.",
-        f"- Safety policy: cutoff {number(policy.get('thermal_cutoff_c'))} °C, cool to "
+        f"- Safety policy: cutoff {number(policy.get('thermal_cutoff_c'))} °C, sustained "
+        f"target below {number(policy.get('sustained_target_c'))} °C, cool to "
         f"{number(policy.get('cooldown_target_c'))} °C before advancing, timeout "
         f"{number(policy.get('timeout_s'))} s.",
         "",
