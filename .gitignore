@@ -40,3 +40,10 @@ models/
 !results/v11/
 !results/v11/*.json
 !results/v11/*.csv
+
+# Additive local-model lab evidence and generated dashboard
+!results/lab/
+!results/lab/runs.jsonl
+!results/lab/dashboard.md
+!results/lab/throughput.svg
+results/lab/*.lock

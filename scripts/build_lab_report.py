@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Render the additive local-model lab report from public evidence records."""
+
+import argparse
+import json
+import statistics
+from html import escape
+from pathlib import Path
+
+
+def load_jsonl(path):
+    runs = []
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        value = json.loads(line)
+        if (
+            not isinstance(value, dict)
+            or value.get("schema") != 1
+            or not isinstance(value.get("run_id"), str)
+            or not isinstance(value.get("samples"), list)
+        ):
+            raise ValueError(f"{path}:{number}: expected a schema 1 lab record")
+        runs.append(value)
+    return runs
+
+
+def minutes(seconds):
+    return f"{seconds / 60:.1f} min"
+
+
+def gib(value):
+    return "—" if value is None else f"{value / 2**30:.2f} GiB"
+
+
+def median(values):
+    values = [v for v in values if isinstance(v, (int, float))]
+    return statistics.median(values) if values else None
+
+
+def number(value, digits=1):
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def summarized(run):
+    groups = {}
+    for sample in run.get("samples", []):
+        if sample.get("phase") != "measured":
+            continue
+        groups.setdefault(sample.get("workload"), []).append(sample)
+    return groups
+
+
+def chart_svg(runs):
+    rows = []
+    for run in runs:
+        for workload, samples in sorted(summarized(run).items(), key=lambda x: int(x[0])):
+            rows.append(
+                (
+                    f"{run.get('model', {}).get('name', run['run_id'])} · {workload} tokens",
+                    median([s.get("prefill_tps") for s in samples]),
+                    median([s.get("decode_tps") for s in samples]),
+                )
+            )
+    if not rows:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="90" viewBox="0 0 720 90">'
+            '<rect width="100%" height="100%" fill="#ffffff"/>'
+            '<text x="20" y="38" font-family="sans-serif" font-size="16" fill="#20242a">'
+            'No measured samples yet</text>'
+            '<text x="20" y="62" font-family="sans-serif" font-size="12" fill="#555">'
+            'Stopped or failed runs remain visible in the tables below.</text></svg>\n'
+        )
+    width, row_height, top = 960, 52, 54
+    height = top + row_height * len(rows) + 24
+    prompt_max = max((v[1] or 0) for v in rows) or 1
+    decode_max = max((v[2] or 0) for v in rows) or 1
+    left, right = 280, 920
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<rect width="100%" height="100%" fill="#ffffff"/>',
+        '<style>text{font:13px sans-serif;fill:#20242a}.small{font-size:11px;fill:#555}.title{font-size:16px;font-weight:600}</style>',
+        '<text x="20" y="25" class="title">Measured medians: prefill (blue) and decode (green) tokens/s</text>',
+        f'<text x="{left}" y="44" class="small">prefill max {prompt_max:.1f} tok/s</text>',
+        f'<text x="{left + 300}" y="44" class="small">decode max {decode_max:.1f} tok/s</text>',
+    ]
+    for index, (label, prompt, decode) in enumerate(rows):
+        y = top + index * row_height
+        lines.append(f'<text x="20" y="{y + 16}">{escape(label)}</text>')
+        for offset, value, maximum, color in (
+            (0, prompt, prompt_max, "#3b6ea8"),
+            (150, decode, decode_max, "#3f8553"),
+        ):
+            length = 0 if value is None else 250 * value / maximum
+            lines.append(
+                f'<rect x="{left + offset}" y="{y + 4}" width="{length:.1f}" height="16" fill="{color}"/>'
+            )
+            text = "—" if value is None else f"{value:.1f}"
+            lines.append(
+                f'<text x="{left + offset + length + 5:.1f}" y="{y + 16}" class="small">{text}</text>'
+            )
+        lines.append(
+            f'<text x="{left}" y="{y + 36}" class="small">CPU decode excludes prompt processing; lower TTFT is better.</text>'
+        )
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
+
+
+def render(runs, svg):
+    runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
+    completed = sum(1 for r in runs if r.get("outcome", {}).get("status") == "completed")
+    lines = [
+        "# Local-model lab dashboard",
+        "",
+        "Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.jsonl). "
+        "The frozen v1 results and leaderboards are not changed by this report.",
+        "",
+        f"**{completed} completed run(s)** of {len(runs)}. One model at a time; timings and memory "
+        "belong to the recorded machine and settings.",
+        "",
+    ]
+    if svg and runs:
+        lines += ["![Measured prefill and decode throughput](throughput.svg)", ""]
+    if not runs:
+        lines += ["No lab runs have been recorded yet.", ""]
+        return "\n".join(lines)
+    for run in runs:
+        model = run.get("model", {})
+        runtime = run.get("runtime", {})
+        device = run.get("device", {})
+        settings = run.get("settings", {})
+        outcome = run.get("outcome", {}).get("status", "unknown")
+        errors = run.get("outcome", {}).get("errors") or []
+        lines += [
+            f"## {model.get('name', run['run_id'])} — {run.get('recorded_at', '')}",
+            "",
+            f"- Run: `{run['run_id']}` · {run.get('kind', 'run')} · **{outcome}**",
+            *([f"- Stop/error: {'; '.join(map(str, errors))}"] if errors else []),
+            f"- Model: `{model.get('file', '—')}`, {model.get('bytes', 0):,} bytes, "
+            f"sha256 `{model.get('sha256', '—')}`, advertised {model.get('advertised_context', '—')} context tokens",
+            f"- Runtime: {runtime.get('name', '—')} {runtime.get('build', '—')}, "
+            f"commit `{runtime.get('commit', '—')}`, binary sha256 `{runtime.get('sha256', '—')}`",
+            f"- Device: {device.get('cpu', '—')}, {device.get('logical_cpus', '—')} logical CPUs, "
+            f"{gib(device.get('ram_bytes'))} RAM, graphics {device.get('graphics', '—')}, "
+            f"kernel {device.get('kernel', '—')}",
+            "",
+            "### Exact settings",
+            "",
+            "| threads | context | batch | ubatch | other recorded settings |",
+            "|---:|---:|---:|---:|---|",
+        ]
+        extras = ", ".join(
+            f"{key}={settings[key]}" for key in sorted(settings)
+            if key not in {"threads", "context", "batch", "ubatch"}
+        )
+        lines += [
+            f"| {settings.get('threads', '—')} | {settings.get('context', '—')} | "
+            f"{settings.get('batch', '—')} | {settings.get('ubatch', '—')} | {extras or '—'} |",
+            "",
+        ]
+        groups = summarized(run)
+        largest = max((int(k) for k in groups if str(k).isdigit()), default=0)
+        if groups:
+            context_note = (
+                f"Configured context is {settings.get('context', '—')}; the largest deliberately "
+                f"sized input in this run was {largest} tokens. This verifies that tested input, "
+                "not a practical-context claim."
+            )
+        else:
+            context_note = (
+                f"Configured context is {settings.get('context', '—')}. No measured sample was "
+                "recorded, so this run makes no tested-input or practical-context claim."
+            )
+        lines += [context_note, ""]
+        if groups:
+            lines += [
+                "### Individual measured samples",
+                "",
+                "| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C |",
+                "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+            for sample in run.get("samples", []):
+                if sample.get("phase") != "measured":
+                    continue
+                lines.append(
+                    f"| {sample.get('workload', '—')} | {sample.get('repeat', '—')} | "
+                    f"{number(sample.get('ttft_ms'))} | {number(sample.get('prefill_tps'))} | "
+                    f"{number(sample.get('decode_tps'))} | {number(sample.get('total_s'), 2)} | "
+                    f"{gib(sample.get('mem_available_min_bytes'))} | "
+                    f"{gib(sample.get('process_rss_peak_bytes'))} | {number(sample.get('temp_max_c'))} |"
+                )
+            lines += [
+                "",
+                "### Medians by input size",
+                "",
+                "| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |",
+                "|---:|---:|---:|---:|---:|",
+            ]
+            for workload, samples in sorted(groups.items(), key=lambda x: int(x[0])):
+                lines.append(
+                    f"| {workload} | {len(samples)} | "
+                    f"{number(median([s.get('ttft_ms') for s in samples]))} | "
+                    f"{number(median([s.get('prefill_tps') for s in samples]))} | "
+                    f"{number(median([s.get('decode_tps') for s in samples]))} |"
+                )
+        else:
+            lines += ["### Measured samples", "", "No measured samples were recorded for this run."]
+        summary = run.get("summary", {})
+        if summary:
+            lines += [
+                "",
+                f"Run wall time {minutes(summary.get('duration_s', 0))}; load "
+                f"{number(summary.get('load_s'), 1)} s; lowest available system memory "
+                f"{gib(summary.get('mem_available_min_bytes'))}; highest package temperature "
+                f"{number(summary.get('temp_max_c'))} °C.",
+            ]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--markdown", type=Path, required=True)
+    parser.add_argument("--svg", type=Path, required=True)
+    args = parser.parse_args()
+    runs = load_jsonl(args.input)
+    svg = chart_svg(runs)
+    args.svg.parent.mkdir(parents=True, exist_ok=True)
+    args.svg.write_text(svg)
+    args.markdown.write_text(render(runs, svg))
+
+
+if __name__ == "__main__":
+    main()

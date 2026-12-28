@@ -176,6 +176,15 @@ See [`docs/BENCHMARK_PROTOCOL.md`](docs/BENCHMARK_PROTOCOL.md) for the full prot
 
 The v1 benchmark is frozen. New models or task-set changes should normally be published as a new benchmark/report version instead of rewriting historical v1 results.
 
+## Local-model lab (separate from frozen v1)
+
+The [local-model lab dashboard](results/lab/dashboard.md) holds new, append-only laptop measurements with the exact device, runtime, model hash and settings. It is a separate evidence series: it does not change the frozen v1 results, task scores or leaderboards. Rebuild it offline from the sanitized records with:
+
+```sh
+python3 scripts/build_lab_report.py --input results/lab/runs.jsonl \
+  --markdown results/lab/dashboard.md --svg results/lab/throughput.svg
+```
+
 ## Project documents
 
 - [Project plan](docs/PLAN.md)
