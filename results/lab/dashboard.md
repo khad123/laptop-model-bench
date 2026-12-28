@@ -20,7 +20,7 @@ Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.js
 |---:|---:|---:|---:|---|
 | 4 | 4096 | 512 | 128 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=128, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=4 |
 
-Configured context is 4096. No measured sample was recorded, so this run makes no tested-input or practical-context claim.
+Configured context is 4096. No completed sample set was recorded, so this run makes no tested-input or practical-context claim.
 
 ### Measured samples
 
@@ -42,20 +42,11 @@ Run wall time 0.4 min; load 5.4 s; lowest available system memory 3.28 GiB; high
 |---:|---:|---:|---:|---|
 | 4 | 4096 | 512 | 128 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=128, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=4 |
 
-Configured context is 4096; the largest deliberately sized input in this run was 512 tokens. This verifies that tested input, not a practical-context claim.
+Configured context is 4096. No completed sample set was recorded, so this run makes no tested-input or practical-context claim.
 
-### Individual measured samples
+### Measured samples
 
-| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 512 | 1 | 20542.0 | 24.9 | 5.3 | 44.30 | 3.29 GiB | 1.91 GiB | 51.0 |
-| 512 | 2 | 27068.9 | 18.9 | 5.0 | 52.29 | 3.26 GiB | 1.91 GiB | 51.0 |
-
-### Medians by input size
-
-| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
-|---:|---:|---:|---:|---:|
-| 512 | 2 | 23805.5 | 21.9 | 5.2 |
+2 partial sample(s) remain in the raw record but are not presented as a baseline because this run did not complete.
 
 Run wall time 3.4 min; load 6.6 s; lowest available system memory 3.23 GiB; highest package temperature 95.0 °C.
 
@@ -73,7 +64,7 @@ Run wall time 3.4 min; load 6.6 s; lowest available system memory 3.23 GiB; high
 |---:|---:|---:|---:|---|
 | 4 | 4096 | 512 | 128 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=128, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=4 |
 
-Configured context is 4096. No measured sample was recorded, so this run makes no tested-input or practical-context claim.
+Configured context is 4096. No completed sample set was recorded, so this run makes no tested-input or practical-context claim.
 
 ### Measured samples
 

@@ -1,13 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="130" viewBox="0 0 960 130">
-<rect width="100%" height="100%" fill="#ffffff"/>
-<style>text{font:13px sans-serif;fill:#20242a}.small{font-size:11px;fill:#555}.title{font-size:16px;font-weight:600}</style>
-<text x="20" y="25" class="title">Measured medians: prefill (blue) and decode (green) tokens/s</text>
-<text x="280" y="44" class="small">prefill max 21.9 tok/s</text>
-<text x="580" y="44" class="small">decode max 5.2 tok/s</text>
-<text x="20" y="70">Qwen3.5-2B-Q4_K_M · 512 tokens</text>
-<rect x="280" y="58" width="250.0" height="16" fill="#3b6ea8"/>
-<text x="535.0" y="70" class="small">21.9</text>
-<rect x="430" y="58" width="250.0" height="16" fill="#3f8553"/>
-<text x="685.0" y="70" class="small">5.2</text>
-<text x="280" y="90" class="small">CPU decode excludes prompt processing; lower TTFT is better.</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="90" viewBox="0 0 720 90"><rect width="100%" height="100%" fill="#ffffff"/><text x="20" y="38" font-family="sans-serif" font-size="16" fill="#20242a">No measured samples yet</text><text x="20" y="62" font-family="sans-serif" font-size="12" fill="#555">Stopped or failed runs remain visible in the tables below.</text></svg>

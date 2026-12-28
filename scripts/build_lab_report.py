@@ -54,6 +54,8 @@ def summarized(run):
 def chart_svg(runs):
     rows = []
     for run in runs:
+        if run.get("outcome", {}).get("status") != "completed":
+            continue
         for workload, samples in sorted(summarized(run).items(), key=lambda x: int(x[0])):
             rows.append(
                 (
@@ -158,7 +160,10 @@ def render(runs, svg):
             f"{settings.get('batch', '—')} | {settings.get('ubatch', '—')} | {extras or '—'} |",
             "",
         ]
-        groups = summarized(run)
+        groups = summarized(run) if outcome == "completed" else {}
+        partial = 0 if outcome == "completed" else sum(
+            1 for sample in run.get("samples", []) if sample.get("phase") == "measured"
+        )
         largest = max((int(k) for k in groups if str(k).isdigit()), default=0)
         if groups:
             context_note = (
@@ -168,7 +173,7 @@ def render(runs, svg):
             )
         else:
             context_note = (
-                f"Configured context is {settings.get('context', '—')}. No measured sample was "
+                f"Configured context is {settings.get('context', '—')}. No completed sample set was "
                 "recorded, so this run makes no tested-input or practical-context claim."
             )
         lines += [context_note, ""]
@@ -204,7 +209,13 @@ def render(runs, svg):
                     f"{number(median([s.get('decode_tps') for s in samples]))} |"
                 )
         else:
-            lines += ["### Measured samples", "", "No measured samples were recorded for this run."]
+            message = "No measured samples were recorded for this run."
+            if partial:
+                message = (
+                    f"{partial} partial sample(s) remain in the raw record but are not presented "
+                    "as a baseline because this run did not complete."
+                )
+            lines += ["### Measured samples", "", message]
         summary = run.get("summary", {})
         if summary:
             lines += [

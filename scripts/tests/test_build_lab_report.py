@@ -76,6 +76,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("temperature limit", text)
         self.assertIn("No measured samples", text)
 
+    def test_stopped_partial_samples_are_not_presented_as_a_baseline(self):
+        stopped = run()
+        stopped["outcome"] = {"status": "stopped", "errors": ["temperature limit"]}
+        text = report.render([stopped], "")
+        self.assertNotIn("| 512 | 1 |", text)
+        self.assertIn("6 partial sample(s)", text)
+
     def test_svg_without_measurements_is_explicit(self):
         svg = report.chart_svg([run() | {"samples": []}])
         self.assertIn("No measured samples", svg)
