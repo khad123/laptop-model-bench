@@ -39,7 +39,63 @@ def run(identifier="pilot-1", model="Qwen3.5-2B", threads=4):
     }
 
 
+def tuning_run(identifier="tuning-1"):
+    def trial(threads, decision, reason=None, decode=8.0, temperature=70.0):
+        return {
+            "phase": "generation", "spec": {"threads": threads, "threads_batch": threads},
+            "decision": decision, "reason": reason, "peak_temp_c": temperature,
+            "min_available_bytes": 2_000_000_000, "power_profile": "performance",
+            "metrics": {"primary": {
+                "ttft_ms": 120.0, "prefill_tps": 50.0, "decode_tps": decode,
+                "sustained_decode_tps": decode, "performance_retention": 0.97,
+            }},
+        }
+    accepted = trial(2, "accepted", decode=8.0, temperature=72.0)
+    faster = trial(4, "accepted", decode=10.0, temperature=79.0)
+    stopped = trial(8, "stopped", "unsafe temperature", decode=12.0, temperature=95.0)
+    return {
+        "schema": 1, "run_id": identifier, "kind": "tuning",
+        "recorded_at": "2026-12-29T10:00:00Z",
+        "model": {"name": "Qwen3.5-2B", "file": "Qwen.gguf", "bytes": 1000,
+                  "sha256": "a" * 64, "advertised_context": 262144},
+        "runtime": {"name": "llama.cpp", "build": "b13410", "sha256": "b" * 64},
+        "device": {"cpu": "Intel i5-8350U", "logical_cpus": 8,
+                   "ram_bytes": 7_400_000_000, "graphics": "Intel UHD 620"},
+        "settings": {"context": 4096, "batch": 512, "ubatch": 128},
+        "policy": {"thermal_cutoff_c": 95, "cooldown_target_c": 75},
+        "trials": [accepted, faster, stopped],
+        "recommendations": {
+            "fastest_sustainable": {
+                "spec": faster["spec"], "phase": "generation", "peak_temp_c": 79.0,
+                "metrics": faster["metrics"]["primary"], "basis": "highest sustained decode",
+            },
+            "balanced_cool": {
+                "spec": accepted["spec"], "phase": "generation", "peak_temp_c": 72.0,
+                "metrics": accepted["metrics"]["primary"], "basis": "cooler verified trial",
+            },
+        },
+        "outcome": {"status": "stopped", "errors": ["unsafe temperature"]},
+    }
+
+
 class ReportTests(unittest.TestCase):
+    def test_tuning_record_shows_verified_trials_and_keeps_failures_separate(self):
+        text = report.render([tuning_run()], "")
+        self.assertIn("Thread sweep", text)
+        self.assertIn("| generation | 2 | 2 | accepted |", text)
+        self.assertIn("| generation | 8 | 8 | stopped | unsafe temperature |", text)
+        self.assertIn("fastest sustainable", text)
+        self.assertIn("balanced / cool", text)
+        self.assertIn("never counted as a verified preset", text)
+
+    def test_tuning_without_verified_trials_makes_no_recommendation(self):
+        record = tuning_run()
+        record["trials"] = record["trials"][-1:]
+        record["recommendations"] = {}
+        text = report.render([record], "")
+        self.assertIn("No verified recommendation", text)
+        self.assertNotIn("Recommended fastest", text)
+
     def test_report_shows_exact_setup_and_individual_samples(self):
         text = report.render([run()], report.chart_svg([run()]))
         self.assertIn("2026-12-29", text)

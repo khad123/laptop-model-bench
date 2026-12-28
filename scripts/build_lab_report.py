@@ -108,6 +108,90 @@ def chart_svg(runs):
     return "\n".join(lines) + "\n"
 
 
+def tuning_lines(run):
+    model = run.get("model", {})
+    runtime = run.get("runtime", {})
+    device = run.get("device", {})
+    settings = run.get("settings", {})
+    policy = run.get("policy", {})
+    outcome = run.get("outcome", {})
+    errors = outcome.get("errors") or []
+    lines = [
+        f"## {model.get('name', run['run_id'])} — {run.get('recorded_at', '')}",
+        "",
+        f"- Run: `{run['run_id']}` · tuning · **{outcome.get('status', 'unknown')}**",
+        *([f"- Stop/error: {'; '.join(map(str, errors))}"] if errors else []),
+        f"- Model: `{model.get('file', '—')}`, sha256 `{model.get('sha256', '—')}`, "
+        f"advertised {model.get('advertised_context', '—')} context tokens",
+        f"- Runtime: {runtime.get('name', '—')} {runtime.get('build', '—')}, "
+        f"binary sha256 `{runtime.get('sha256', '—')}`",
+        f"- Device: {device.get('cpu', '—')}, {device.get('logical_cpus', '—')} logical CPUs, "
+        f"{gib(device.get('ram_bytes'))} RAM, graphics {device.get('graphics', '—')}",
+        f"- Fixed settings for this sweep: context {settings.get('context', '—')}, "
+        f"batch {settings.get('batch', '—')}, ubatch {settings.get('ubatch', '—')}. "
+        "Context, batch and thinking settings were not varied here.",
+        f"- Safety policy: cutoff {number(policy.get('thermal_cutoff_c'))} °C, cool to "
+        f"{number(policy.get('cooldown_target_c'))} °C before advancing, timeout "
+        f"{number(policy.get('timeout_s'))} s.",
+        "",
+        "### Thread sweep",
+        "",
+        "| phase | generation threads | prompt threads | decision | reason | TTFT ms | prefill tok/s | decode tok/s | sustained decode | retention | peak °C | min available | power profile |",
+        "|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for trial in run.get("trials", []):
+        spec = trial.get("spec", {})
+        primary = trial.get("metrics", {}).get("primary") or {}
+        retention = primary.get("performance_retention")
+        lines.append(
+            f"| {trial.get('phase', '—')} | {spec.get('threads', '—')} | "
+            f"{spec.get('threads_batch', '—')} | {trial.get('decision', '—')} | "
+            f"{trial.get('reason') or '—'} | {number(primary.get('ttft_ms'))} | "
+            f"{number(primary.get('prefill_tps'))} | {number(primary.get('decode_tps'))} | "
+            f"{number(primary.get('sustained_decode_tps'))} | "
+            f"{'—' if retention is None else f'{retention:.0%}'} | "
+            f"{number(trial.get('peak_temp_c'))} | {gib(trial.get('min_available_bytes'))} | "
+            f"{trial.get('power_profile') or '—'} |"
+        )
+    lines += [
+        "",
+        "Only trials marked accepted completed safely after cooldown. Stopped or interrupted "
+        "samples are never counted as a verified preset.",
+        "",
+    ]
+    recommendations = run.get("recommendations") or {}
+    if recommendations:
+        lines += [
+            "### Verified recommendations",
+            "",
+        ]
+        for key, label in (
+            ("fastest_sustainable", "fastest sustainable"),
+            ("balanced_cool", "balanced / cool"),
+        ):
+            choice = recommendations.get(key)
+            if not choice:
+                continue
+            spec = choice.get("spec", {})
+            primary = choice.get("metrics") or {}
+            lines += [
+                f"**{label}**: {spec.get('threads', '—')} generation threads, "
+                f"{spec.get('threads_batch', '—')} prompt threads · sustained "
+                f"{number(primary.get('sustained_decode_tps'))} tok/s · peak "
+                f"{number(choice.get('peak_temp_c'))} °C. {choice.get('basis', '')}",
+                "",
+            ]
+    else:
+        lines += [
+            "### No verified recommendation",
+            "",
+            "No completed, cooled and stable trial exists yet. Untested settings are never "
+            "labelled optimal.",
+            "",
+        ]
+    return lines
+
+
 def render(runs, svg):
     runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
     completed = sum(1 for r in runs if r.get("outcome", {}).get("status") == "completed")
@@ -127,6 +211,9 @@ def render(runs, svg):
         lines += ["No lab runs have been recorded yet.", ""]
         return "\n".join(lines)
     for run in runs:
+        if run.get("kind") == "tuning":
+            lines += tuning_lines(run)
+            continue
         model = run.get("model", {})
         runtime = run.get("runtime", {})
         device = run.get("device", {})
