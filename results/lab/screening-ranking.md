@@ -40,15 +40,15 @@ Evidence: **20 matched**, **9 unmatched-flagged**. Unmatched rows are ranked for
 
 | Role | Model | Decode tok/s | TTFT ms | Min RAM | Peak °C | Screening evidence |
 |---|---|---:|---:|---:|---:|---|
-| capable general-purpose (4B flagship) | Qwen_Qwen3.5-4B-Q4_K_M | 4.43 | 9775.3 | 3.99 GiB | 64.0 | matched |
-| efficient general-purpose (2B) | Qwen3.5-2B-Q4_K_M | 9.79 | 3748.7 | 4.91 GiB | 64.0 | unmatched-flagged |
+| capable general-purpose (4B) | Qwen_Qwen3.5-4B-Q4_K_M | 4.43 | 9775.3 | 3.99 GiB | 64.0 | matched |
+| general-purpose (2B) | Qwen3.5-2B-Q4_K_M | 9.79 | 3748.7 | 4.91 GiB | 64.0 | unmatched-flagged |
 | coding specialist (1.5B) | Qwen2.5-Coder-1.5B-Instruct-Q4_K_M | 13.38 | 3311.7 | 4.93 GiB | 69.0 | matched |
-| coding specialist (4B) | Kestrel-4B-Coder-Q4_K_M | 4.71 | 9582.8 | 3.73 GiB | 67.0 | unmatched-flagged |
-| fast general instruction control (1B) | Llama-3.2-1B-Instruct-Q4_K_M | 16.33 | 2518.8 | 5.06 GiB | 68.0 | matched |
+| LFM3 1.7B candidate | LFM3-1.7B | 11.87 | 3736.8 | 4.86 GiB | 68.0 | matched |
+| LFM2.5 1.2B QAD candidate | LFM2.5-1.2B-Instruct-QAD-Q4_0 | 18.98 | 3036.8 | 5.03 GiB | 68.0 | matched |
 
-Prepared quality plan: **ModelCircuit**, exclude **Build Arena** and task families Sprint, Full, Game, Vision, Advanced; 14 tasks/model, max 70 attempts, profiles off, context 8192, threads 4, device laptop, environment A, cap 2400 MHz. Executed: **false**.
+Prepared quality plan: **ModelCircuit**, exclude **Build Arena** and task families Sprint, Full, Game, Vision, Advanced; 6 tasks/model, max 30 attempts, profiles off, context 8192, threads 4, device laptop, environment A, cap 2400 MHz. Executed: **false**.
 
 ```bash
-cd /home/conan/Work/Model-Circuit/circuit && sudo /home/conan/modeldeck/.venv/bin/python /home/conan/modeldeck/lab_cap.py run --cap-mhz 2400 --state /run/modelrook-cpu-cap.json -- /home/conan/Work/Model-Circuit/circuit/mc run --device laptop --models qwen_qwen3_5_4b_q4_k_m,qwen3_5_2b_q4_k_m,qwen2_5_coder_1_5b_instruct_q4_k_m,kestrel_4b_coder_q4_k_m,llama_3_2_1b_instruct_q4_k_m --tasks S01,S04,S05,C01,C05,C10,C15,L03,T01,R01,R04,R08,P01,P03 --profiles off --context 8192 --threads 4 --tag lab-quality-01 --environment A --loop-guard on
+cd /home/conan/Work/Model-Circuit/circuit && sudo /home/conan/modeldeck/.venv/bin/python /home/conan/modeldeck/lab_cap.py run --cap-mhz 2400 --state /run/modelrook-cpu-cap.json -- /home/conan/Work/Model-Circuit/circuit/mc run --device laptop --llama-server /home/conan/.local/bin/llama-server --models qwen_qwen3_5_4b_q4_k_m,qwen3_5_2b_q4_k_m,qwen2_5_coder_1_5b_instruct_q4_k_m,lfm3_1_7b_q4_k_m,lfm2_5_1_2b_instruct_qad_q4_0 --tasks S01,C01,C15,L03,R01,P03 --profiles off --context 8192 --threads 4 --tag lab-quality-02 --environment A --loop-guard on
 ```
 
