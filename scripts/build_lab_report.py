@@ -196,7 +196,26 @@ def comparison_candidate(run):
         bool(background.get("opencode")),
         bool(background.get("other_running")),
     )
-    return key, float(idle), run, power, run_class
+    return key, float(idle), run, power, run_class, conditions
+
+
+def _matched_conditions(first, second):
+    a, b = first[5], second[5]
+    def number(conditions, key, index=None):
+        value = conditions.get(key)
+        if index is not None:
+            value = value[index] if isinstance(value, list) and len(value) > index else None
+        return value if isinstance(value, (int, float)) else None
+    checks = (
+        (number(a, "idle_temp_c"), number(b, "idle_temp_c"), 5.0),
+        (number(a, "available_ram_bytes"), number(b, "available_ram_bytes"), 512 * 1024**2),
+        (number(a, "swap_used_bytes"), number(b, "swap_used_bytes"), 64 * 1024**2),
+        (number(a, "cpu_load", 0), number(b, "cpu_load", 0), 0.5),
+    )
+    return all(
+        left is not None and right is not None and abs(left - right) <= tolerance
+        for left, right, tolerance in checks
+    )
 
 
 def comparison_lines(runs):
@@ -210,7 +229,7 @@ def comparison_lines(runs):
     for key, entries in base_groups.items():
         current = []
         for entry in sorted(entries, key=lambda item: item[1]):
-            if not current or abs(entry[1] - current[0][1]) <= 5.0:
+            if not current or all(_matched_conditions(entry, other) for other in current):
                 current.append(entry)
             else:
                 clusters.append((key, current))
@@ -224,11 +243,12 @@ def comparison_lines(runs):
         "### Power profile comparison",
         "",
         "Rows group only the same run class, model, exact settings, environment/background "
-        "signature and starting temperatures within 5°C. Experimental runs and incomplete "
-        "calibrations never become full baselines.",
+        "signature and starting temperature within 5°C, load within 0.5, RAM within 0.50 GiB "
+        "and swap within 64 MiB. Materially different conditions remain separate, qualified "
+        "evidence. Experimental runs and incomplete calibrations never become full baselines.",
         "",
-        "| Run class | Model | Settings | Background | Start °C | Power Saver | Balanced | Performance |",
-        "|---|---|---|---|---:|---|---|---|",
+        "| Run class | Model | Settings | Background | Start °C | Load 1m | RAM | Comparability | Power Saver | Balanced | Performance |",
+        "|---|---|---|---|---:|---:|---:|---|---|---|---|",
     ]
     for key, entries in sorted(clusters, key=lambda item: (item[0], item[1][0][1])):
         run_class, model_id, settings_text, environment, browser, opencode, other = key
@@ -247,6 +267,28 @@ def comparison_lines(runs):
             f"{temperatures[0]:.1f}"
             if temperatures[0] == temperatures[-1]
             else f"{temperatures[0]:.1f}–{temperatures[-1]:.1f}"
+        )
+
+        def load_value(entry):
+            loads = entry[5].get("cpu_load") or []
+            return loads[0] if loads else None
+
+        def range_text(values, template):
+            values = [value for value in values if isinstance(value, (int, float))]
+            if not values:
+                return "—"
+            low, high = min(values), max(values)
+            return template(low) if low == high else f"{template(low)}–{template(high)}"
+
+        load_text = range_text([load_value(entry) for entry in entries], lambda v: f"{v:.2f}")
+        ram_text = range_text(
+            [entry[5].get("available_ram_bytes") for entry in entries],
+            lambda v: f"{v / 2**30:.2f} GiB",
+        )
+        profiles = {entry[3] for entry in entries}
+        comparability = (
+            "matched" if len(profiles) > 1
+            else "separate evidence (single-profile conditions)"
         )
         cells = {}
         for power, _label in POWER_COLUMNS:
@@ -284,8 +326,8 @@ def comparison_lines(runs):
             cells[power] = "<br>".join(rendered) or "—"
         lines.append(
             f"| {run_class} | `{model_id[:12]}` | {settings_label} | {background} | "
-            f"{start_text} | {cells['power-saver']} | {cells['balanced']} | "
-            f"{cells['performance']} |"
+            f"{start_text} | {load_text} | {ram_text} | {comparability} | "
+            f"{cells['power-saver']} | {cells['balanced']} | {cells['performance']} |"
         )
     lines.append("")
     return lines

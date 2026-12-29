@@ -120,7 +120,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("OpenCode: no", text)
         self.assertIn("cutoff 85.0 °C", text)
 
-    def power_run(self, identifier, profile, power, idle, outcome="completed", threads=1):
+    def power_run(self, identifier, profile, power, idle, outcome="completed",
+                  threads=1, load=1.0, ram=4_000_000_000):
         value = run(identifier)
         value.update(
             profile=profile,
@@ -132,8 +133,8 @@ class ReportTests(unittest.TestCase):
                 "environment_class": "normal-use",
                 "background": {"chatgpt_browser_voice": False, "opencode": True,
                                "other_running": True, "other_count": 100},
-                "available_ram_bytes": 4_000_000_000, "swap_used_bytes": 100_000_000,
-                "swap_total_bytes": 7_000_000_000, "cpu_load": [1.0, 1.0, 1.0],
+                "available_ram_bytes": ram, "swap_used_bytes": 100_000_000,
+                "swap_total_bytes": 7_000_000_000, "cpu_load": [load, load, load],
                 "power_profile": {
                     "power-saver": "governor=powersave;epp=power",
                     "balanced": "governor=powersave;epp=balance_performance",
@@ -177,6 +178,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("stopped: unsafe temperature", table[0])
         self.assertIn("| Full baseline |", text)
         self.assertIn("accepted full baseline", text)
+
+    def test_materially_different_load_or_ram_is_qualified_separate(self):
+        saver = self.power_run("saver", "short-calibration-1t", "power-saver", 45, load=1.0)
+        performance = self.power_run(
+            "performance", "short-calibration-1t", "performance", 45, load=2.0
+        )
+        text = report.render([saver, performance], "")
+        table = [line for line in text.splitlines()
+                 if line.startswith("| Short calibration (not baseline)")]
+        self.assertEqual(len(table), 2)
+        self.assertIn("separate evidence", text)
+        self.assertIn("Comparability", text)
 
     def test_tuning_record_shows_verified_trials_and_keeps_failures_separate(self):
         text = report.render([tuning_run()], "")
