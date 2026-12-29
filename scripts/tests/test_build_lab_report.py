@@ -166,7 +166,19 @@ class ReportTests(unittest.TestCase):
     def test_multiple_runs_are_all_kept_in_order(self):
         text = report.render([run("b", "Second"), run("a", "First")], "")
         self.assertLess(text.index("First"), text.index("Second"))
-        self.assertIn("2 completed run(s)", text)
+        self.assertIn("2 completed baseline(s)", text)
+        self.assertIn("0 completed short calibration(s)", text)
+
+    def test_short_calibration_is_not_counted_as_a_baseline(self):
+        calibration = run("calibration")
+        calibration.update(
+            profile="short-calibration", profile_label="Short calibration",
+            baseline_eligible=False,
+        )
+        text = report.render([calibration], "")
+        self.assertIn("Short calibration — not a full baseline", text)
+        self.assertIn("0 completed baseline(s)", text)
+        self.assertIn("1 completed short calibration(s)", text)
 
     def test_report_does_not_claim_a_tested_full_context(self):
         text = report.render([run()], "")

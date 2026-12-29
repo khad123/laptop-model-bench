@@ -51,10 +51,14 @@ def summarized(run):
     return groups
 
 
+def is_calibration(run):
+    return run.get("profile") == "short-calibration" or run.get("baseline_eligible") is False
+
+
 def chart_svg(runs):
     rows = []
     for run in runs:
-        if run.get("outcome", {}).get("status") != "completed":
+        if run.get("outcome", {}).get("status") != "completed" or is_calibration(run):
             continue
         for workload, samples in sorted(summarized(run).items(), key=lambda x: int(x[0])):
             rows.append(
@@ -212,15 +216,23 @@ def tuning_lines(run):
 
 def render(runs, svg):
     runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
-    completed = sum(1 for r in runs if r.get("outcome", {}).get("status") == "completed")
+    baseline_runs = [r for r in runs if not is_calibration(r)]
+    calibration_runs = [r for r in runs if is_calibration(r)]
+    completed_baselines = sum(
+        1 for r in baseline_runs if r.get("outcome", {}).get("status") == "completed"
+    )
+    completed_calibrations = sum(
+        1 for r in calibration_runs if r.get("outcome", {}).get("status") == "completed"
+    )
     lines = [
         "# Local-model lab dashboard",
         "",
         "Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.jsonl). "
         "The frozen v1 results and leaderboards are not changed by this report.",
         "",
-        f"**{completed} completed run(s)** of {len(runs)}. One model at a time; timings and memory "
-        "belong to the recorded machine and settings.",
+        f"**{completed_baselines} completed baseline(s)**, "
+        f"**{completed_calibrations} completed short calibration(s)** of {len(runs)}. "
+        "One model at a time; timings and memory belong to the recorded machine and settings.",
         "",
     ]
     if svg and runs:
@@ -238,6 +250,10 @@ def render(runs, svg):
         settings = run.get("settings", {})
         outcome = run.get("outcome", {}).get("status", "unknown")
         errors = run.get("outcome", {}).get("errors") or []
+        profile_note = (
+            "**Short calibration — not a full baseline**"
+            if is_calibration(run) else "**Full baseline**"
+        )
         limits = run.get("limits", {})
         condition = run.get("baseline_conditions") or {}
         environment = run.get("environment_class") or condition.get("environment_class")
@@ -252,6 +268,7 @@ def render(runs, svg):
             "",
             f"- Run: `{run['run_id']}` · {run.get('kind', 'run')} · **{outcome}**",
             *([f"- Stop/error: {'; '.join(map(str, errors))}"] if errors else []),
+            f"- Profile: {profile_note}",
             f"- Model: `{model.get('file', '—')}`, {model.get('bytes', 0):,} bytes, "
             f"sha256 `{model.get('sha256', '—')}`, advertised {model.get('advertised_context', '—')} context tokens",
             f"- Runtime: {runtime.get('name', '—')} {runtime.get('build', '—')}, "
