@@ -333,6 +333,87 @@ def comparison_lines(runs):
     return lines
 
 
+def screening_lines(screening):
+    rows = screening.get("ranking") or []
+    if not rows:
+        return []
+    counts = screening.get("counts") or {}
+    config = screening.get("common_settings") or {}
+    plan = screening.get("quality_test_plan") or {}
+    selected = screening.get("selected_quality_candidates") or []
+    lines = [
+        "## Two-thread screening ranking",
+        "",
+        f"**{counts.get('completed', len(rows))} completed** results at shared settings: "
+        f"{config.get('threads', 2)} threads, {config.get('context', 2048)} context, "
+        f"batch {config.get('batch', 128)}/{config.get('ubatch', 64)}, "
+        f"{config.get('output_tokens', 32)} output tokens, "
+        f"{config.get('power_profile', 'balanced')} power, "
+        f"{config.get('cpu_max_mhz', 2400):.0f} MHz cap, "
+        f"{config.get('thermal_policy', 'experimental-95')} thermal policy, "
+        f"{config.get('environment_class', 'clean-baseline')}. "
+        f"Requested prompt {config.get('requested_prompt_tokens', 128)} tokens "
+        f"(effective 128/129 within ±{config.get('prompt_tolerance_tokens', 4)} tolerance).",
+        "",
+        f"Evidence: **{counts.get('matched', 0)} matched**, "
+        f"**{counts.get('unmatched_flagged', 0)} unmatched-flagged**. "
+        "Unmatched rows are ranked for visibility but explicitly flagged and are not treated as matched evidence.",
+        "",
+        "| Rank | Model | Decode tok/s | TTFT ms | Min RAM | Peak °C | Prompt n | Evidence |",
+        "|---:|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in rows:
+        evidence = row.get("evidence_status", "matched")
+        if evidence != "matched":
+            evidence = "**unmatched-flagged** — start-condition mismatch"
+        elif row.get("effective_prompt_tokens") == 129:
+            evidence = "matched (BOS prompt +1 within tolerance)"
+        lines.append(
+            f"| {row.get('rank', '—')} | {row.get('name', row.get('id'))} | "
+            f"{number(row.get('decode_tps'), 2)} | {number(row.get('ttft_ms'))} | "
+            f"{gib(row.get('min_available_ram_bytes'))} | "
+            f"{number(row.get('peak_temp_c'))} | "
+            f"{row.get('effective_prompt_tokens', '—')} | {evidence} |"
+        )
+    if selected:
+        lines += [
+            "",
+            "### Selected ModelCircuit quality candidates",
+            "",
+            "| Role | Model | Decode tok/s | TTFT ms | Min RAM | Peak °C | Screening evidence |",
+            "|---|---|---:|---:|---:|---:|---|",
+        ]
+        for item in selected:
+            flag = item.get("evidence_status", "matched")
+            if flag != "matched":
+                flag = "unmatched-flagged"
+            lines.append(
+                f"| {item.get('role', '—')} | {item.get('name', item.get('id'))} | "
+                f"{number(item.get('decode_tps'), 2)} | {number(item.get('ttft_ms'))} | "
+                f"{gib(item.get('min_available_ram_bytes'))} | "
+                f"{number(item.get('peak_temp_c'))} | {flag} |"
+            )
+    if plan:
+        lines += [
+            "",
+            f"Prepared quality plan: **{plan.get('harness', 'ModelCircuit')}**, "
+            f"exclude **{', '.join(plan.get('exclude', []))}** and task families "
+            f"{', '.join(plan.get('excluded_task_families', []))}; "
+            f"{plan.get('task_count_per_model')} tasks/model, "
+            f"max {plan.get('max_attempts')} attempts, profiles "
+            f"{', '.join(plan.get('profiles', []))}, context {plan.get('context')}, "
+            f"threads {plan.get('threads')}, device {plan.get('device')}, "
+            f"environment {plan.get('environment')}, cap {plan.get('cap_mhz')} MHz. "
+            f"Executed: **{str(plan.get('executed', False)).lower()}**.",
+            "",
+            "```bash",
+            str(plan.get("command", "")),
+            "```",
+        ]
+    lines.append("")
+    return lines
+
+
 def tuning_lines(run):
     model = run.get("model", {})
     runtime = run.get("runtime", {})
@@ -465,7 +546,7 @@ def telemetry_text(telemetry):
     )
 
 
-def render(runs, svg):
+def render(runs, svg, screening=None):
     runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
     baseline_runs = [r for r in runs if is_standard_baseline(r)]
     calibration_runs = [r for r in runs if is_calibration(r)]
@@ -496,6 +577,8 @@ def render(runs, svg):
     if not runs:
         lines += ["No lab runs have been recorded yet.", ""]
         return "\n".join(lines)
+    if screening:
+        lines += screening_lines(screening)
     lines += comparison_lines(runs)
     for run in runs:
         if run.get("kind") == "tuning":
@@ -651,12 +734,17 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--markdown", type=Path, required=True)
     parser.add_argument("--svg", type=Path, required=True)
+    parser.add_argument("--screening", type=Path)
     args = parser.parse_args()
     runs = load_jsonl(args.input)
+    screening = None
+    screening_path = args.screening or args.input.parent / "screening-ranking.json"
+    if screening_path.is_file():
+        screening = json.loads(screening_path.read_text())
     svg = chart_svg(runs)
     args.svg.parent.mkdir(parents=True, exist_ok=True)
     args.svg.write_text(svg)
-    args.markdown.write_text(render(runs, svg))
+    args.markdown.write_text(render(runs, svg, screening=screening))
 
 
 if __name__ == "__main__":

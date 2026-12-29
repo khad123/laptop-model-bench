@@ -2,9 +2,63 @@
 
 Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.jsonl). The frozen v1 results and leaderboards are not changed by this report.
 
-**0 completed baseline(s)**, **11 completed short calibration(s)**, **8 completed experimental run(s)** of 48. One model at a time; timings and memory belong to the recorded machine and settings.
+**0 completed baseline(s)**, **11 completed short calibration(s)**, **30 completed experimental run(s)** of 70. One model at a time; timings and memory belong to the recorded machine and settings.
 
 ![Measured prefill and decode throughput](throughput.svg)
+
+## Two-thread screening ranking
+
+**29 completed** results at shared settings: 2 threads, 2048 context, batch 128/64, 32 output tokens, balanced power, 2400 MHz cap, experimental-95 thermal policy, clean-baseline. Requested prompt 128 tokens (effective 128/129 within ±4 tolerance).
+
+Evidence: **20 matched**, **9 unmatched-flagged**. Unmatched rows are ranked for visibility but explicitly flagged and are not treated as matched evidence.
+
+| Rank | Model | Decode tok/s | TTFT ms | Min RAM | Peak °C | Prompt n | Evidence |
+|---:|---|---:|---:|---:|---:|---:|---|
+| 1 | LFM2.5-350M | 56.57 | 886.7 | 5.43 GiB | 66.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 2 | google_functiongemma-270m-it-Q4_K_M | 43.24 | 550.0 | 5.50 GiB | 66.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 3 | WeMM-Ecom-0.8B-GGUF | 20.92 | 1614.1 | 5.22 GiB | 65.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 4 | Qwen3.5-0.8B | 20.57 | 1794.4 | 5.03 GiB | 66.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 5 | LFM2.5-1.2B-Instruct-QAD-Q4_0 | 18.98 | 3036.8 | 5.03 GiB | 68.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 6 | LFM2.5-1.2B-Instruct-Q4_K_M | 18.71 | 2575.5 | 5.11 GiB | 67.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 7 | Llama-3.2-1B-Instruct-Q4_K_M | 16.33 | 2518.8 | 5.06 GiB | 68.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 8 | gemma-3-1b-it-Q4_K_M | 13.92 | 3030.3 | 5.48 GiB | 71.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 9 | Qwen2.5-Coder-1.5B-Instruct-Q4_K_M | 13.38 | 3311.7 | 4.93 GiB | 69.0 | 128 | matched |
+| 10 | K2-Horizon-1B-Q8_0 | 13.03 | 3301.2 | 5.50 GiB | 68.0 | 128 | matched |
+| 11 | LFM3-1.7B-QAD-Q4_0 | 12.53 | 4370.6 | 4.76 GiB | 70.0 | 128 | matched |
+| 12 | LFM3-Omni-2B-Q4_K_M | 12.27 | 3739.7 | 4.90 GiB | 68.0 | 128 | matched |
+| 13 | granite-4.0-1b-Q4_K_M | 12.22 | 3867.7 | 4.74 GiB | 72.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 14 | Minico-M2-1.7B-Q4_K_M | 11.88 | 3768.7 | 4.86 GiB | 69.0 | 128 | matched |
+| 15 | LFM3-1.7B | 11.87 | 3736.8 | 4.86 GiB | 68.0 | 128 | matched |
+| 16 | LFM3-1.7B-Looped.Q4_K_M | 10.53 | 4346.0 | 4.74 GiB | 67.0 | 128 | matched |
+| 17 | EXAONE-4.0-1.2B.Q8_0 | 10.31 | 3911.8 | 5.46 GiB | 66.0 | 128 | matched |
+| 18 | Hy-MT3-1.8B-Q4_K_M | 9.82 | 4335.1 | 5.03 GiB | 67.0 | 128 | matched |
+| 19 | Qwen3.5-2B-Q4_K_M | 9.79 | 3748.7 | 4.91 GiB | 64.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 20 | MiniCPM5-2B-Q4_K_M | 9.26 | 5118.9 | 4.60 GiB | 70.0 | 128 | matched |
+| 21 | gemma-4-E2B-it-Q4_0 | 8.46 | 2008.0 | 4.30 GiB | 61.0 | 129 | **unmatched-flagged** — start-condition mismatch |
+| 22 | LFM2.5-2.6B-Q4_K_M | 8.26 | 6164.0 | 4.40 GiB | 69.0 | 129 | matched (BOS prompt +1 within tolerance) |
+| 23 | G9v3-3B.Q4_K_M | 7.69 | 6324.8 | 4.36 GiB | 66.0 | 128 | matched |
+| 24 | SmolLM3-Q4_K_M | 6.99 | 6991.2 | 4.15 GiB | 67.0 | 128 | matched |
+| 25 | granite-4.2-3b-Q4_K_M | 6.24 | 8105.7 | 3.95 GiB | 66.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 26 | Kestrel-4B-Coder-Q4_K_M | 4.71 | 9582.8 | 3.73 GiB | 67.0 | 128 | **unmatched-flagged** — start-condition mismatch |
+| 27 | Qwen_Qwen3.5-4B-Q4_K_M | 4.43 | 9775.3 | 3.99 GiB | 64.0 | 128 | matched |
+| 28 | NVIDIA-Nemotron3-Nano-4B-Q4_K_M | 4.01 | 13850.7 | 4.66 GiB | 67.0 | 129 | **unmatched-flagged** — start-condition mismatch |
+| 29 | Nanbeige4.3-3B-Q4_K_M | 3.06 | 16604.9 | 3.97 GiB | 68.0 | 129 | **unmatched-flagged** — start-condition mismatch |
+
+### Selected ModelCircuit quality candidates
+
+| Role | Model | Decode tok/s | TTFT ms | Min RAM | Peak °C | Screening evidence |
+|---|---|---:|---:|---:|---:|---|
+| capable general-purpose (4B flagship) | Qwen_Qwen3.5-4B-Q4_K_M | 4.43 | 9775.3 | 3.99 GiB | 64.0 | matched |
+| efficient general-purpose (2B) | Qwen3.5-2B-Q4_K_M | 9.79 | 3748.7 | 4.91 GiB | 64.0 | unmatched-flagged |
+| coding specialist (1.5B) | Qwen2.5-Coder-1.5B-Instruct-Q4_K_M | 13.38 | 3311.7 | 4.93 GiB | 69.0 | matched |
+| coding specialist (4B) | Kestrel-4B-Coder-Q4_K_M | 4.71 | 9582.8 | 3.73 GiB | 67.0 | unmatched-flagged |
+| fast general instruction control (1B) | Llama-3.2-1B-Instruct-Q4_K_M | 16.33 | 2518.8 | 5.06 GiB | 68.0 | matched |
+
+Prepared quality plan: **ModelCircuit**, exclude **Build Arena** and task families Sprint, Full, Game, Vision, Advanced; 14 tasks/model, max 70 attempts, profiles off, context 8192, threads 4, device laptop, environment A, cap 2400 MHz. Executed: **false**.
+
+```bash
+cd /home/conan/Work/Model-Circuit/circuit && sudo /home/conan/modeldeck/.venv/bin/python /home/conan/modeldeck/lab_cap.py run --cap-mhz 2400 --state /run/modelrook-cpu-cap.json -- /home/conan/Work/Model-Circuit/circuit/mc run --device laptop --models qwen_qwen3_5_4b_q4_k_m,qwen3_5_2b_q4_k_m,qwen2_5_coder_1_5b_instruct_q4_k_m,kestrel_4b_coder_q4_k_m,llama_3_2_1b_instruct_q4_k_m --tasks S01,S04,S05,C01,C05,C10,C15,L03,T01,R01,R04,R08,P01,P03 --profiles off --context 8192 --threads 4 --tag lab-quality-01 --environment A --loop-guard on
+```
 
 ### Power profile comparison
 
@@ -1390,3 +1444,729 @@ Configured context is 2048. No completed sample set was recorded, so this run ma
 No measured samples were recorded for this run.
 
 Run wall time 0.1 min; load 0.8 s; lowest available system memory 5.33 GiB; highest package temperature 60.0 °C.
+
+## gemma-4-E2B-it-Q4_0 — 2026-12-29T15:07:57.765216Z
+
+- Run: `calibration-qwen35-2b-20261229T150730Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `gemma-4-E2B-it-Q4_0.gguf`, 2,841,481,184 bytes, sha256 `8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.33 GiB; swap used 0.34 GiB of 7.37 GiB; CPU load 2.06/2.02/1.87; power profile governor=powersave;epp=balance_performance; idle 49.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 8.74 tok/s; 69 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 2008.0 | 64.5 | 8.5 | 5.67 | 4.30 GiB | 3.36 GiB | 61.0 | 800–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 2008.0 | 64.5 | 8.5 |
+
+Run wall time 0.5 min; load 8.1 s; lowest available system memory 4.30 GiB; highest package temperature 61.0 °C.
+
+## NVIDIA-Nemotron3-Nano-4B-Q4_K_M — 2026-12-29T15:08:37.404593Z
+
+- Run: `calibration-qwen35-2b-20261229T150758Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`, 2,837,072,864 bytes, sha256 `be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2`, advertised 1048576 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.85 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.89/1.98/1.87; power profile governor=powersave;epp=balance_performance; idle 52.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2400 MHz sampled; stream observed 32 tokens, live speed 4.14 tok/s; 124 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 13850.7 | 9.3 | 4.0 | 21.58 | 4.66 GiB | 3.48 GiB | 67.0 | 400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 13850.7 | 9.3 | 4.0 |
+
+Run wall time 0.6 min; load 3.3 s; lowest available system memory 4.66 GiB; highest package temperature 67.0 °C.
+
+## Nanbeige4.3-3B-Q4_K_M — 2026-12-29T15:09:25.982666Z
+
+- Run: `calibration-qwen35-2b-20261229T150838Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Nanbeige4.3-3B-Q4_K_M.gguf`, 2,793,675,360 bytes, sha256 `13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8`, advertised 524288 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.01 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.7/1.92/1.85; power profile governor=powersave;epp=balance_performance; idle 56.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2403 MHz sampled; stream observed 32 tokens, live speed 3.16 tok/s; 173 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 16604.9 | 7.8 | 3.1 | 26.74 | 3.97 GiB | 4.24 GiB | 68.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 16604.9 | 7.8 | 3.1 |
+
+Run wall time 0.8 min; load 8.1 s; lowest available system memory 3.97 GiB; highest package temperature 68.0 °C.
+
+## SmolLM3-Q4_K_M — 2026-12-29T15:09:52.810617Z
+
+- Run: `calibration-qwen35-2b-20261229T150926Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `SmolLM3-Q4_K_M.gguf`, 1,915,305,312 bytes, sha256 `8334b850b7bd46238c16b0c550df2138f0889bf433809008cc17a8b05761863e`, advertised 65536 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.18 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.72/1.9/1.85; power profile governor=powersave;epp=balance_performance; idle 59.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 7.22 tok/s; 81 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 6991.2 | 18.3 | 7.0 | 11.43 | 4.15 GiB | 3.24 GiB | 67.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 6991.2 | 18.3 | 7.0 |
+
+Run wall time 0.4 min; load 4.8 s; lowest available system memory 4.15 GiB; highest package temperature 67.0 °C.
+
+## G9v3-3B.Q4_K_M — 2026-12-29T15:10:21.239911Z
+
+- Run: `calibration-qwen35-2b-20261229T150953Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `G9v3-3B.Q4_K_M.gguf`, 1,843,804,896 bytes, sha256 `e84c0bf09c72ae127c881e6416134842fd3b7bc7731e05f262530ae7ea661235`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.39 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.66/1.88/1.84; power profile governor=powersave;epp=balance_performance; idle 57.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 7.94 tok/s; 88 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 6324.8 | 20.2 | 7.7 | 10.36 | 4.36 GiB | 3.00 GiB | 66.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 6324.8 | 20.2 | 7.7 |
+
+Run wall time 0.5 min; load 7.3 s; lowest available system memory 4.36 GiB; highest package temperature 66.0 °C.
+
+## LFM2.5-2.6B-Q4_K_M — 2026-12-29T15:10:47.348581Z
+
+- Run: `calibration-qwen35-2b-20261229T151021Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM2.5-2.6B-Q4_K_M.gguf`, 1,674,455,040 bytes, sha256 `02a8b7e17487d326e46d68ce0ba24211e1b80a14c4cd0597fa73c1cd697f52ed`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.43 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.47/1.81/1.82; power profile governor=powersave;epp=balance_performance; idle 54.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 8.54 tok/s; 80 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 6164.0 | 20.9 | 8.3 | 9.92 | 4.40 GiB | 2.79 GiB | 69.0 | 400–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 6164.0 | 20.9 | 8.3 |
+
+Run wall time 0.4 min; load 6.0 s; lowest available system memory 4.40 GiB; highest package temperature 69.0 °C.
+
+## MiniCPM5-2B-Q4_K_M — 2026-12-29T15:11:09.705559Z
+
+- Run: `calibration-qwen35-2b-20261229T151048Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `MiniCPM5-2B-Q4_K_M.gguf`, 1,561,318,368 bytes, sha256 `ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.61 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.7/1.84/1.83; power profile governor=powersave;epp=balance_performance; idle 61.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 9.57 tok/s; 63 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 5118.9 | 25.1 | 9.3 | 8.47 | 4.60 GiB | 2.48 GiB | 70.0 | 400–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 5118.9 | 25.1 | 9.3 |
+
+Run wall time 0.4 min; load 4.1 s; lowest available system memory 4.60 GiB; highest package temperature 70.0 °C.
+
+## Hy-MT3-1.8B-Q4_K_M — 2026-12-29T15:11:30.019709Z
+
+- Run: `calibration-qwen35-2b-20261229T151110Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Hy-MT3-1.8B-Q4_K_M.gguf`, 1,348,432,160 bytes, sha256 `bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 104; available RAM 5.05 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.57/1.8/1.82; power profile governor=powersave;epp=balance_performance; idle 62.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2403 MHz sampled; stream observed 32 tokens, live speed 10.14 tok/s; 57 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 4335.1 | 29.6 | 9.8 | 7.49 | 5.03 GiB | 1.86 GiB | 67.0 | 900–2403 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 4335.1 | 29.6 | 9.8 |
+
+Run wall time 0.3 min; load 3.8 s; lowest available system memory 5.03 GiB; highest package temperature 67.0 °C.
+
+## LFM3-1.7B-Looped.Q4_K_M — 2026-12-29T15:11:50.400474Z
+
+- Run: `calibration-qwen35-2b-20261229T151130Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM3-1.7B-Looped.Q4_K_M.gguf`, 1,245,135,584 bytes, sha256 `a10bb76376153b4f52b2ca26ef57262636d4158cdc76275bd201ce5d0b11db64`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.77 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.48/1.77/1.8; power profile governor=powersave;epp=balance_performance; idle 55.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 10.87 tok/s; 54 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 4346.0 | 29.5 | 10.5 | 7.29 | 4.74 GiB | 2.03 GiB | 67.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 4346.0 | 29.5 | 10.5 |
+
+Run wall time 0.3 min; load 3.5 s; lowest available system memory 4.74 GiB; highest package temperature 67.0 °C.
+
+## K2-Horizon-1B-Q8_0 — 2026-12-29T15:12:05.721910Z
+
+- Run: `calibration-qwen35-2b-20261229T151151Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `K2-Horizon-1B-Q8_0.gguf`, 1,148,614,016 bytes, sha256 `741fb9ad263956c003883cb7caddeb14b4dfb9b4b67b5414ad12967e965dd547`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 106; available RAM 5.51 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.51/1.76/1.8; power profile governor=powersave;epp=balance_performance; idle 55.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 13.48 tok/s; 46 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3301.2 | 38.9 | 13.0 | 5.68 | 5.50 GiB | 1.23 GiB | 68.0 | 400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3301.2 | 38.9 | 13.0 |
+
+Run wall time 0.2 min; load 3.5 s; lowest available system memory 5.50 GiB; highest package temperature 68.0 °C.
+
+## LFM3-Omni-2B-Q4_K_M — 2026-12-29T15:12:25.922397Z
+
+- Run: `calibration-qwen35-2b-20261229T151206Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM3-Omni-2B-Q4_K_M.gguf`, 1,099,630,048 bytes, sha256 `cc0879a5ae593a84ea4681535feb30377f1c867f8feda77b3b5b68b7881dea06`, advertised 128000 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.92 GiB; swap used 0.44 GiB of 7.37 GiB; CPU load 1.5/1.74/1.8; power profile governor=powersave;epp=balance_performance; idle 58.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2405 MHz sampled; stream observed 32 tokens, live speed 12.69 tok/s; 59 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3739.7 | 34.3 | 12.3 | 6.27 | 4.90 GiB | 1.75 GiB | 68.0 | 400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3739.7 | 34.3 | 12.3 |
+
+Run wall time 0.3 min; load 5.6 s; lowest available system memory 4.90 GiB; highest package temperature 68.0 °C.
+
+## Minico-M2-1.7B-Q4_K_M — 2026-12-29T15:12:41.316184Z
+
+- Run: `calibration-qwen35-2b-20261229T151226Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Minico-M2-1.7B-Q4_K_M.gguf`, 1,099,628,576 bytes, sha256 `af08c459099d2cd27863e2f4596967e513a4142d95341e44329b300513a37546`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.88 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.45/1.72/1.79; power profile governor=powersave;epp=balance_performance; idle 60.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 12.26 tok/s; 47 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3768.7 | 34.0 | 11.9 | 6.38 | 4.86 GiB | 1.81 GiB | 69.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3768.7 | 34.0 | 11.9 |
+
+Run wall time 0.2 min; load 3.0 s; lowest available system memory 4.86 GiB; highest package temperature 69.0 °C.
+
+## LFM3-1.7B-Q4_K_M — 2026-12-29T15:12:58.510450Z
+
+- Run: `calibration-qwen35-2b-20261229T151242Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM3-1.7B-Q4_K_M.gguf`, 1,099,627,808 bytes, sha256 `3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 103; available RAM 4.88 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.45/1.71/1.78; power profile governor=powersave;epp=balance_performance; idle 56.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2407 MHz sampled; stream observed 32 tokens, live speed 12.26 tok/s; 46 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3736.8 | 34.3 | 11.9 | 6.35 | 4.86 GiB | 1.81 GiB | 68.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3736.8 | 34.3 | 11.9 |
+
+Run wall time 0.3 min; load 2.8 s; lowest available system memory 4.86 GiB; highest package temperature 68.0 °C.
+
+## LFM3-1.7B-QAD-Q4_0 — 2026-12-29T15:13:13.615311Z
+
+- Run: `calibration-qwen35-2b-20261229T151259Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM3-1.7B-QAD-Q4_0.gguf`, 1,049,615,680 bytes, sha256 `43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.78 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.8/1.77/1.8; power profile governor=powersave;epp=balance_performance; idle 58.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 12.95 tok/s; 47 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 4370.6 | 29.3 | 12.5 | 6.85 | 4.76 GiB | 1.86 GiB | 70.0 | 400–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 4370.6 | 29.3 | 12.5 |
+
+Run wall time 0.2 min; load 2.5 s; lowest available system memory 4.76 GiB; highest package temperature 70.0 °C.
+
+## granite-4.0-1b-Q4_K_M — 2026-12-29T15:13:29.921898Z
+
+- Run: `calibration-qwen35-2b-20261229T151314Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `granite-4.0-1b-Q4_K_M.gguf`, 1,023,645,440 bytes, sha256 `22ec0f9cc99a90185312de3c882c84e7bd6789bdd050389844380a01a831d7f1`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 107; available RAM 4.75 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.77/1.77/1.8; power profile governor=powersave;epp=balance_performance; idle 64.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 2398–2401 MHz sampled; stream observed 32 tokens, live speed 12.62 tok/s; 45 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3867.7 | 33.1 | 12.2 | 6.40 | 4.74 GiB | 1.82 GiB | 72.0 | 2398–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3867.7 | 33.1 | 12.2 |
+
+Run wall time 0.3 min; load 2.6 s; lowest available system memory 4.74 GiB; highest package temperature 72.0 °C.
+
+## Qwen2.5-Coder-1.5B-Instruct-Q4_K_M — 2026-12-29T15:13:43.471196Z
+
+- Run: `calibration-qwen35-2b-20261229T151330Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf`, 986,048,800 bytes, sha256 `f530705d447660a4336c329981af164b471b60b974b1d808d57e8ec9fe23b239`, advertised 32768 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.96 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.6/1.73/1.79; power profile governor=powersave;epp=balance_performance; idle 56.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2400 MHz sampled; stream observed 32 tokens, live speed 13.81 tok/s; 41 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3311.7 | 38.7 | 13.4 | 5.63 | 4.93 GiB | 1.64 GiB | 69.0 | 400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3311.7 | 38.7 | 13.4 |
+
+Run wall time 0.2 min; load 2.5 s; lowest available system memory 4.93 GiB; highest package temperature 69.0 °C.
+
+## Llama-3.2-1B-Instruct-Q4_K_M — 2026-12-29T15:13:56.446318Z
+
+- Run: `calibration-qwen35-2b-20261229T151344Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Llama-3.2-1B-Instruct-Q4_K_M.gguf`, 807,694,464 bytes, sha256 `6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83`, advertised 131072 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 106; available RAM 5.08 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.77/1.76/1.8; power profile governor=powersave;epp=balance_performance; idle 56.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 16.86 tok/s; 34 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 2518.8 | 51.2 | 16.3 | 4.42 | 5.06 GiB | 1.35 GiB | 68.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 2518.8 | 51.2 | 16.3 |
+
+Run wall time 0.2 min; load 2.3 s; lowest available system memory 5.06 GiB; highest package temperature 68.0 °C.
+
+## gemma-3-1b-it-Q4_K_M — 2026-12-29T15:14:07.937229Z
+
+- Run: `calibration-qwen35-2b-20261229T151357Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `gemma-3-1b-it-Q4_K_M.gguf`, 806,058,240 bytes, sha256 `8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135`, advertised 32768 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 5.50 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.72/1.75/1.8; power profile governor=powersave;epp=balance_performance; idle 61.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 14.37 tok/s; 34 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3030.3 | 42.6 | 13.9 | 5.26 | 5.48 GiB | 0.93 GiB | 71.0 | 400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3030.3 | 42.6 | 13.9 |
+
+Run wall time 0.2 min; load 1.5 s; lowest available system memory 5.48 GiB; highest package temperature 71.0 °C.
+
+## LFM2.5-1.2B-Instruct-Q4_K_M — 2026-12-29T15:14:20.379037Z
+
+- Run: `calibration-qwen35-2b-20261229T151408Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM2.5-1.2B-Instruct-Q4_K_M.gguf`, 730,895,168 bytes, sha256 `b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5`, advertised 128000 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 105; available RAM 5.12 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.71/1.75/1.8; power profile governor=powersave;epp=balance_performance; idle 58.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 19.31 tok/s; 30 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 2575.5 | 50.1 | 18.7 | 4.23 | 5.11 GiB | 1.22 GiB | 67.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 2575.5 | 50.1 | 18.7 |
+
+Run wall time 0.2 min; load 1.8 s; lowest available system memory 5.11 GiB; highest package temperature 67.0 °C.
+
+## LFM2.5-1.2B-Instruct-QAD-Q4_0 — 2026-12-29T15:14:30.743901Z
+
+- Run: `calibration-qwen35-2b-20261229T151421Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf`, 695,755,488 bytes, sha256 `bb741ebb106d543e9de114b843a3d3d73d51c74b5801e69da2abde821a0cb3e1`, advertised 128000 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 105; available RAM 5.05 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.61/1.72/1.79; power profile governor=powersave;epp=balance_performance; idle 63.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 19.60 tok/s; 31 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 3036.8 | 42.5 | 19.0 | 4.67 | 5.03 GiB | 1.25 GiB | 68.0 | 2400–2400 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 3036.8 | 42.5 | 19.0 |
+
+Run wall time 0.2 min; load 1.5 s; lowest available system memory 5.03 GiB; highest package temperature 68.0 °C.
+
+## google_functiongemma-270m-it-Q4_K_M — 2026-12-29T15:14:35.637272Z
+
+- Run: `calibration-qwen35-2b-20261229T151431Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `google_functiongemma-270m-it-Q4_K_M.gguf`, 253,127,392 bytes, sha256 `321e83ac555d43b7d045f563413acef9e094ba26290360e656e7fd9ae6c6bb94`, advertised 32768 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 5.51 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.64/1.73/1.79; power profile governor=powersave;epp=balance_performance; idle 60.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 900–2401 MHz sampled; stream observed 32 tokens, live speed 44.64 tok/s; 13 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 550.0 | 236.2 | 43.2 | 1.27 | 5.50 GiB | 0.34 GiB | 66.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 550.0 | 236.2 | 43.2 |
+
+Run wall time 0.1 min; load 1.3 s; lowest available system memory 5.50 GiB; highest package temperature 66.0 °C.
+
+## LFM2.5-350M-QAD-Q4_0 — 2026-12-29T15:14:41.840999Z
+
+- Run: `calibration-qwen35-2b-20261229T151436Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `LFM2.5-350M-QAD-Q4_0.gguf`, 219,312,832 bytes, sha256 `3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d`, advertised 128000 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 5.45 GiB; swap used 0.38 GiB of 7.37 GiB; CPU load 1.67/1.73/1.79; power profile governor=powersave;epp=balance_performance; idle 59.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2401 MHz sampled; stream observed 32 tokens, live speed 58.40 tok/s; 12 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 2 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=2 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 886.7 | 145.9 | 56.6 | 1.44 | 5.43 GiB | 0.43 GiB | 66.0 | 400–2401 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 886.7 | 145.9 | 56.6 |
+
+Run wall time 0.1 min; load 0.8 s; lowest available system memory 5.43 GiB; highest package temperature 66.0 °C.
