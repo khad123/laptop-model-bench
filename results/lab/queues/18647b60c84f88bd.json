@@ -1,0 +1,340 @@
+{
+  "baseline_conditions": {
+    "available_ram_bytes": 5813456896,
+    "background": {
+      "chatgpt_browser_voice": false,
+      "opencode": false,
+      "other_count": 105,
+      "other_running": true
+    },
+    "cpu_activity_percent": 11.88,
+    "cpu_controls": {
+      "intel_pstate": {
+        "hwp_dynamic_boost": 1,
+        "max_perf_pct": 100,
+        "min_perf_pct": 11,
+        "no_turbo": 0,
+        "num_pstates": 33,
+        "status": "active",
+        "turbo_pct": 58
+      },
+      "policies": {
+        "policy0": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy1": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy2": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy3": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy4": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy5": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy6": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        },
+        "policy7": {
+          "base_frequency_khz": 1700000,
+          "cpuinfo_max_khz": 3600000,
+          "cpuinfo_min_khz": 400000,
+          "epp": "balance_performance",
+          "governor": "powersave",
+          "scaling_max_khz": 2400000,
+          "scaling_min_khz": 400000
+        }
+      }
+    },
+    "cpu_load": [
+      1.94,
+      1.87,
+      1.69
+    ],
+    "environment_class": "clean-baseline",
+    "idle_temp_c": 55.0,
+    "power_profile": "governor=powersave;epp=balance_performance",
+    "power_profile_name": "balanced",
+    "swap_total_bytes": 7913598976,
+    "swap_used_bytes": 137867264
+  },
+  "job": {
+    "batch": 128,
+    "binary_sha256": "93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7",
+    "context": 2048,
+    "cpu_max_mhz": 2400.0,
+    "environment_class": "clean-baseline",
+    "input_tokens": 128,
+    "model_name": "Qwen3.5-2B-Q4_K_M",
+    "model_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+    "output_tokens": 32,
+    "power_profile": "balanced",
+    "thermal_policy": "standard",
+    "threads": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "ubatch": 64
+  },
+  "recommendations": {
+    "balanced_cool": {
+      "basis": "highest sustained decode within 80 C and 75% of the fastest trial",
+      "metrics": {
+        "decode_tps": 5.63,
+        "performance_retention": 1.0,
+        "prefill_tps": 17.5,
+        "samples": 1,
+        "sustained_decode_tps": 5.63,
+        "total_s": 12.821,
+        "ttft_ms": 7317.96
+      },
+      "min_available_bytes": null,
+      "peak_temp_c": 60.0,
+      "phase": "generation",
+      "power_profile": "balanced",
+      "spec": {
+        "threads": 1,
+        "threads_batch": 1
+      }
+    },
+    "fastest_sustainable": {
+      "basis": "highest sustained decode among completed, cooled and stable trials",
+      "metrics": {
+        "decode_tps": 5.63,
+        "performance_retention": 1.0,
+        "prefill_tps": 17.5,
+        "samples": 1,
+        "sustained_decode_tps": 5.63,
+        "total_s": 12.821,
+        "ttft_ms": 7317.96
+      },
+      "min_available_bytes": null,
+      "peak_temp_c": 60.0,
+      "phase": "generation",
+      "power_profile": "balanced",
+      "spec": {
+        "threads": 1,
+        "threads_batch": 1
+      }
+    }
+  },
+  "recovery": "Explicitly approve --new-cohort only after conditions are stable; the previous checkpoint is preserved.",
+  "safety_stop": false,
+  "status": "stopped",
+  "stop_reason": "cooldown timeout: temperature/pressure still changing \u2014 stability window reset",
+  "threads": [
+    {
+      "condition_match": true,
+      "metrics": {
+        "primary": {
+          "decode_tps": 5.63,
+          "performance_retention": 1.0,
+          "prefill_tps": 17.5,
+          "samples": 1,
+          "sustained_decode_tps": 5.63,
+          "total_s": 12.821,
+          "ttft_ms": 7317.96
+        },
+        "primary_workload": "128",
+        "workloads": {
+          "128": {
+            "decode_tps": 5.63,
+            "performance_retention": 1.0,
+            "prefill_tps": 17.5,
+            "samples": 1,
+            "sustained_decode_tps": 5.63,
+            "total_s": 12.821,
+            "ttft_ms": 7317.96
+          }
+        }
+      },
+      "peak_temp_c": 60.0,
+      "run_id": "calibration-qwen35-2b-20261229T130146Z",
+      "start_conditions": {
+        "available_ram_bytes": 5811970048,
+        "background": {
+          "chatgpt_browser_voice": false,
+          "opencode": false,
+          "other_count": 104,
+          "other_running": true
+        },
+        "cpu_activity_percent": 11.25,
+        "cpu_controls": {
+          "intel_pstate": {
+            "hwp_dynamic_boost": 1,
+            "max_perf_pct": 100,
+            "min_perf_pct": 11,
+            "no_turbo": 0,
+            "num_pstates": 33,
+            "status": "active",
+            "turbo_pct": 58
+          },
+          "policies": {
+            "policy0": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy1": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy2": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy3": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy4": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy5": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy6": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            },
+            "policy7": {
+              "base_frequency_khz": 1700000,
+              "cpuinfo_max_khz": 3600000,
+              "cpuinfo_min_khz": 400000,
+              "epp": "balance_performance",
+              "governor": "powersave",
+              "scaling_max_khz": 2400000,
+              "scaling_min_khz": 400000
+            }
+          }
+        },
+        "cpu_load": [
+          1.94,
+          1.87,
+          1.69
+        ],
+        "environment_class": "clean-baseline",
+        "idle_temp_c": 51.0,
+        "power_profile": "governor=powersave;epp=balance_performance",
+        "power_profile_name": "balanced",
+        "swap_total_bytes": 7913598976,
+        "swap_used_bytes": 137867264
+      },
+      "status": "completed",
+      "threads": 1
+    },
+    {
+      "condition_match": null,
+      "metrics": null,
+      "peak_temp_c": null,
+      "run_id": null,
+      "start_conditions": null,
+      "status": "pending",
+      "threads": 2
+    },
+    {
+      "condition_match": null,
+      "metrics": null,
+      "peak_temp_c": null,
+      "run_id": null,
+      "start_conditions": null,
+      "status": "pending",
+      "threads": 3
+    },
+    {
+      "condition_match": null,
+      "metrics": null,
+      "peak_temp_c": null,
+      "run_id": null,
+      "start_conditions": null,
+      "status": "pending",
+      "threads": 4
+    }
+  ],
+  "version": 2
+}

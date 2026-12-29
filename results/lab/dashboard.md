@@ -2,7 +2,7 @@
 
 Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.jsonl). The frozen v1 results and leaderboards are not changed by this report.
 
-**0 completed baseline(s)**, **10 completed short calibration(s)**, **0 completed experimental run(s)** of 16. One model at a time; timings and memory belong to the recorded machine and settings.
+**0 completed baseline(s)**, **11 completed short calibration(s)**, **0 completed experimental run(s)** of 17. One model at a time; timings and memory belong to the recorded machine and settings.
 
 ![Measured prefill and decode throughput](throughput.svg)
 
@@ -13,6 +13,7 @@ Rows group only the same run class, model, exact settings, environment/backgroun
 | Run class | Model | Settings | Background | Start °C | Load 1m | RAM | Comparability | Power Saver | Balanced | Performance |
 |---|---|---|---|---:|---:|---:|---|---|---|---|
 | Short calibration (not baseline) | `aaf42c8b7c3c` | 1t/2048ctx/128b/64ub · ecd01870 | clean-baseline; browser=no, OpenCode=no, other=yes | 42.0–47.0 | 1.83–1.85 | 4.80 GiB–4.85 GiB | matched | completed short calibration · decode 2.24 tok/s · prefill 6.59 tok/s · TTFT 19440.4 ms · peak 67.0°C | completed short calibration · decode 6.68 tok/s · prefill 24.90 tok/s · TTFT 5143.7 ms · peak 77.0°C | — |
+| Short calibration (not baseline) | `aaf42c8b7c3c` | 1t/2048ctx/128b/64ub · ecd01870 | clean-baseline; browser=no, OpenCode=no, other=yes | 49.0 | 1.80 | 4.78 GiB | separate evidence (single-profile conditions) | — | completed short calibration · decode 5.63 tok/s · prefill 17.50 tok/s · TTFT 7318.0 ms · peak 60.0°C | — |
 | Short calibration (not baseline) | `aaf42c8b7c3c` | 1t/2048ctx/128b/64ub · ecd01870 | clean-baseline; browser=no, OpenCode=no, other=yes | 61.0 | 0.92 | 4.69 GiB | separate evidence (single-profile conditions) | — | — | completed short calibration · decode 7.69 tok/s · prefill 25.61 tok/s · TTFT 5000.1 ms · peak 81.0°C |
 | Short calibration (not baseline) | `aaf42c8b7c3c` | 1t/2048ctx/128b/64ub · ecd01870 | normal-use; browser=no, OpenCode=yes, other=yes | 45.0 | 1.16 | 4.60 GiB | separate evidence (single-profile conditions) | completed short calibration · decode 2.22 tok/s · prefill 6.77 tok/s · TTFT 18903.7 ms · peak 47.0°C | — | — |
 | Short calibration (not baseline) | `aaf42c8b7c3c` | 1t/2048ctx/128b/64ub · ecd01870 | normal-use; browser=no, OpenCode=yes, other=yes | 62.0 | 1.66 | 4.58 GiB | separate evidence (single-profile conditions) | — | stopped: unsafe temperature · peak 87.0°C | — |
@@ -494,3 +495,36 @@ Configured context is 2048. No completed sample set was recorded, so this run ma
 No measured samples were recorded for this run.
 
 Run wall time 0.2 min; load 2.1 s; lowest available system memory 4.75 GiB; highest package temperature 90.0 °C.
+
+## Qwen3.5-2B-Q4_K_M — 2026-12-29T13:02:08.758332Z
+
+- Run: `calibration-qwen35-2b-20261229T130146Z` · pilot · **completed**
+- Profile: **Short calibration — not a full baseline**
+- Model: `Qwen3.5-2B-Q4_K_M.gguf`, 1,280,835,840 bytes, sha256 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 105; available RAM 4.78 GiB; swap used 0.13 GiB of 7.37 GiB; CPU load 1.8/1.84/1.68; power profile governor=powersave;epp=balance_performance; idle 49.0 °C
+- Safety policy: standard, cutoff 85.0 °C, sustained target below 80.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 5.82 tok/s; 78 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 1 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=1 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 7318.0 | 17.5 | 5.6 | 12.82 | 4.74 GiB | 1.88 GiB | 60.0 | 400–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 7318.0 | 17.5 | 5.6 |
+
+Run wall time 0.4 min; load 2.8 s; lowest available system memory 4.74 GiB; highest package temperature 60.0 °C.
