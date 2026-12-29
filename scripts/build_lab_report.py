@@ -2,6 +2,7 @@
 """Render the additive local-model lab report from public evidence records."""
 
 import argparse
+import hashlib
 import json
 import statistics
 from html import escape
@@ -55,7 +56,10 @@ def thermal_policy(run):
     policy = run.get("thermal_policy")
     if isinstance(policy, dict):
         return policy
-    if run.get("baseline_eligible") is False and run.get("profile") != "short-calibration":
+    if (
+        run.get("baseline_eligible") is False
+        and not str(run.get("profile", "")).startswith("short-calibration")
+    ):
         return {"name": "experimental", "experimental": True}
     return {"name": "standard", "experimental": False}
 
@@ -66,7 +70,10 @@ def is_experimental(run):
 
 
 def is_calibration(run):
-    return run.get("profile") == "short-calibration" and not is_experimental(run)
+    return (
+        str(run.get("profile", "")).startswith("short-calibration")
+        and not is_experimental(run)
+    )
 
 
 def is_standard_baseline(run):
@@ -135,6 +142,153 @@ def chart_svg(runs):
         )
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
+
+
+POWER_COLUMNS = (
+    ("power-saver", "Power Saver"),
+    ("balanced", "Balanced"),
+    ("performance", "Performance"),
+)
+
+
+def power_profile_name(conditions):
+    named = conditions.get("power_profile_name")
+    if named in dict(POWER_COLUMNS):
+        return named
+    text = str(conditions.get("power_profile", "")).strip().lower()
+    if "epp=power" in text:
+        return "power-saver"
+    if "epp=balance_performance" in text:
+        return "balanced"
+    if "epp=performance" in text or "governor=performance" in text:
+        return "performance"
+    return "unknown"
+
+
+def comparison_candidate(run):
+    if run.get("kind", "pilot") != "pilot" or is_experimental(run):
+        return None
+    conditions = run.get("baseline_conditions")
+    if not isinstance(conditions, dict):
+        return None
+    power = power_profile_name(conditions)
+    if power not in dict(POWER_COLUMNS):
+        return None
+    idle = conditions.get("idle_temp_c")
+    if not isinstance(idle, (int, float)):
+        return None
+    profile = run.get("profile", "full-baseline")
+    if is_calibration(run):
+        run_class = "Short calibration (not baseline)"
+    elif profile == "full-baseline":
+        run_class = "Full baseline"
+    else:
+        return None
+    background = conditions.get("background") or {}
+    settings = json.dumps(run.get("settings", {}), sort_keys=True, separators=(",", ":"))
+    model = run.get("model", {}).get("sha256") or run.get("model", {}).get("file", "")
+    key = (
+        run_class,
+        model,
+        settings,
+        conditions.get("environment_class", run.get("environment_class", "unknown")),
+        bool(background.get("chatgpt_browser_voice")),
+        bool(background.get("opencode")),
+        bool(background.get("other_running")),
+    )
+    return key, float(idle), run, power, run_class
+
+
+def comparison_lines(runs):
+    base_groups = {}
+    for run in runs:
+        candidate = comparison_candidate(run)
+        if candidate:
+            base_groups.setdefault(candidate[0], []).append(candidate)
+
+    clusters = []
+    for key, entries in base_groups.items():
+        current = []
+        for entry in sorted(entries, key=lambda item: item[1]):
+            if not current or abs(entry[1] - current[0][1]) <= 5.0:
+                current.append(entry)
+            else:
+                clusters.append((key, current))
+                current = [entry]
+        if current:
+            clusters.append((key, current))
+    if not clusters:
+        return []
+
+    lines = [
+        "### Power profile comparison",
+        "",
+        "Rows group only the same run class, model, exact settings, environment/background "
+        "signature and starting temperatures within 5°C. Experimental runs and incomplete "
+        "calibrations never become full baselines.",
+        "",
+        "| Run class | Model | Settings | Background | Start °C | Power Saver | Balanced | Performance |",
+        "|---|---|---|---|---:|---|---|---|",
+    ]
+    for key, entries in sorted(clusters, key=lambda item: (item[0], item[1][0][1])):
+        run_class, model_id, settings_text, environment, browser, opencode, other = key
+        settings = json.loads(settings_text)
+        digest = hashlib.sha256(settings_text.encode()).hexdigest()[:8]
+        settings_label = (
+            f"{settings.get('threads', '—')}t/{settings.get('context', '—')}ctx/"
+            f"{settings.get('batch', '—')}b/{settings.get('ubatch', '—')}ub · {digest}"
+        )
+        background = (
+            f"{environment}; browser={'yes' if browser else 'no'}, "
+            f"OpenCode={'yes' if opencode else 'no'}, other={'yes' if other else 'no'}"
+        )
+        temperatures = [entry[1] for entry in entries]
+        start_text = (
+            f"{temperatures[0]:.1f}"
+            if temperatures[0] == temperatures[-1]
+            else f"{temperatures[0]:.1f}–{temperatures[-1]:.1f}"
+        )
+        cells = {}
+        for power, _label in POWER_COLUMNS:
+            matching = sorted(
+                (entry[2] for entry in entries if entry[3] == power),
+                key=lambda value: value.get("recorded_at", ""),
+            )
+            rendered = []
+            for run in matching:
+                status = run.get("outcome", {}).get("status", "unknown")
+                summary = run.get("summary", {})
+                peak = summary.get("temp_max_c")
+                peak_text = "—" if peak is None else f"{peak:.1f}°C"
+                if status == "completed":
+                    samples = [
+                        sample for sample in run.get("samples", [])
+                        if sample.get("phase") == "measured"
+                    ]
+                    decode = median([sample.get("decode_tps") for sample in samples])
+                    prefill = median([sample.get("prefill_tps") for sample in samples])
+                    ttft = median([sample.get("ttft_ms") for sample in samples])
+                    prefix = (
+                        "accepted full baseline"
+                        if run_class == "Full baseline" else "completed short calibration"
+                    )
+                    rendered.append(
+                        f"{prefix} · decode {number(decode, 2)} tok/s · prefill "
+                        f"{number(prefill, 2)} tok/s · TTFT {number(ttft)} ms · peak {peak_text}"
+                    )
+                else:
+                    reason = "; ".join(
+                        str(error) for error in run.get("outcome", {}).get("errors", [])
+                    ) or status
+                    rendered.append(f"stopped: {reason} · peak {peak_text}")
+            cells[power] = "<br>".join(rendered) or "—"
+        lines.append(
+            f"| {run_class} | `{model_id[:12]}` | {settings_label} | {background} | "
+            f"{start_text} | {cells['power-saver']} | {cells['balanced']} | "
+            f"{cells['performance']} |"
+        )
+    lines.append("")
+    return lines
 
 
 def tuning_lines(run):
@@ -277,6 +431,7 @@ def render(runs, svg):
     if not runs:
         lines += ["No lab runs have been recorded yet.", ""]
         return "\n".join(lines)
+    lines += comparison_lines(runs)
     for run in runs:
         if run.get("kind") == "tuning":
             lines += tuning_lines(run)

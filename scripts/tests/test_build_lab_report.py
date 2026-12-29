@@ -120,6 +120,64 @@ class ReportTests(unittest.TestCase):
         self.assertIn("OpenCode: no", text)
         self.assertIn("cutoff 85.0 °C", text)
 
+    def power_run(self, identifier, profile, power, idle, outcome="completed", threads=1):
+        value = run(identifier)
+        value.update(
+            profile=profile,
+            baseline_eligible=False,
+            environment_class="normal-use",
+            settings={"threads": threads, "threads_batch": threads, "context": 2048,
+                      "batch": 128, "ubatch": 64},
+            baseline_conditions={
+                "environment_class": "normal-use",
+                "background": {"chatgpt_browser_voice": False, "opencode": True,
+                               "other_running": True, "other_count": 100},
+                "available_ram_bytes": 4_000_000_000, "swap_used_bytes": 100_000_000,
+                "swap_total_bytes": 7_000_000_000, "cpu_load": [1.0, 1.0, 1.0],
+                "power_profile": {
+                    "power-saver": "governor=powersave;epp=power",
+                    "balanced": "governor=powersave;epp=balance_performance",
+                    "performance": "governor=performance;epp=performance",
+                }[power],
+                "power_profile_name": power,
+                "idle_temp_c": idle,
+            },
+            outcome={"status": outcome, "errors": [] if outcome == "completed" else ["unsafe temperature"]},
+        )
+        if outcome != "completed":
+            value["samples"] = []
+        return value
+
+    def test_power_profile_comparison_requires_matched_start_temperature(self):
+        saver = self.power_run("saver", "short-calibration-1t", "power-saver", 45)
+        balanced = self.power_run("balanced", "short-calibration-1t", "balanced", 62,
+                                  outcome="stopped")
+        text = report.render([saver, balanced], "")
+        self.assertIn("### Power profile comparison", text)
+        self.assertIn("| Power Saver | Balanced | Performance |", text)
+        table = [line for line in text.splitlines()
+                 if line.startswith("| Short calibration (not baseline)")]
+        self.assertEqual(len(table), 2)
+        saver_row = next(line for line in table if "completed short calibration" in line)
+        balanced_row = next(line for line in table if "unsafe temperature" in line)
+        self.assertIn("| — |", saver_row)
+        self.assertIn("| — |", balanced_row)
+
+    def test_matched_power_profiles_and_full_baseline_label_are_shown(self):
+        saver = self.power_run("saver", "short-calibration-1t", "power-saver", 45)
+        balanced = self.power_run("balanced", "short-calibration-1t", "balanced", 47,
+                                  outcome="stopped")
+        full = self.power_run("full", "full-baseline", "performance", 46, threads=4)
+        full["baseline_eligible"] = True
+        text = report.render([saver, balanced, full], "")
+        table = [line for line in text.splitlines()
+                 if line.startswith("| Short calibration (not baseline)")]
+        self.assertEqual(len(table), 1)
+        self.assertIn("completed short calibration", table[0])
+        self.assertIn("stopped: unsafe temperature", table[0])
+        self.assertIn("| Full baseline |", text)
+        self.assertIn("accepted full baseline", text)
+
     def test_tuning_record_shows_verified_trials_and_keeps_failures_separate(self):
         text = report.render([tuning_run()], "")
         self.assertIn("Thread sweep", text)
