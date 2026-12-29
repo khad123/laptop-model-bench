@@ -238,6 +238,15 @@ def render(runs, svg):
         settings = run.get("settings", {})
         outcome = run.get("outcome", {}).get("status", "unknown")
         errors = run.get("outcome", {}).get("errors") or []
+        limits = run.get("limits", {})
+        condition = run.get("baseline_conditions") or {}
+        environment = run.get("environment_class") or condition.get("environment_class")
+        environment_label = {
+            "normal-use": "Normal use", "clean-baseline": "Clean baseline",
+        }.get(environment, "Unclassified")
+        background = condition.get("background", {})
+        yes_no = lambda value: "yes" if value else "no"
+        loads = condition.get("cpu_load") or []
         lines += [
             f"## {model.get('name', run['run_id'])} — {run.get('recorded_at', '')}",
             "",
@@ -250,6 +259,18 @@ def render(runs, svg):
             f"- Device: {device.get('cpu', '—')}, {device.get('logical_cpus', '—')} logical CPUs, "
             f"{gib(device.get('ram_bytes'))} RAM, graphics {device.get('graphics', '—')}, "
             f"kernel {device.get('kernel', '—')}",
+            f"- Conditions: **{environment_label}**; ChatGPT/browser/voice: "
+            f"{yes_no(background.get('chatgpt_browser_voice'))}; OpenCode: "
+            f"{yes_no(background.get('opencode'))}; other background processes: "
+            f"{background.get('other_count', '—')}; available RAM "
+            f"{gib(condition.get('available_ram_bytes'))}; swap used "
+            f"{gib(condition.get('swap_used_bytes'))} of {gib(condition.get('swap_total_bytes'))}; "
+            f"CPU load {'/'.join(str(x) for x in loads) or '—'}; power profile "
+            f"{condition.get('power_profile', '—')}; idle "
+            f"{number(condition.get('idle_temp_c'))} °C",
+            f"- Safety policy: cutoff {number(limits.get('thermal_cutoff_c'))} °C, sustained "
+            f"target below {number(limits.get('sustained_target_c'))} °C, cooldown "
+            f"{number(limits.get('cooldown_target_c'))} °C",
             "",
             "### Exact settings",
             "",

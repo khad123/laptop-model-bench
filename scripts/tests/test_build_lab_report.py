@@ -98,6 +98,28 @@ def tuning_run(identifier="tuning-1", environment_class="normal-use"):
 
 
 class ReportTests(unittest.TestCase):
+    def test_pilot_runs_show_environment_class_and_recorded_conditions(self):
+        normal = run("normal")
+        normal.update(
+            environment_class="normal-use",
+            baseline_conditions=tuning_conditions("normal-use", True, True),
+            limits={"thermal_cutoff_c": 85, "sustained_target_c": 80,
+                    "cooldown_target_c": 75},
+        )
+        clean = run("clean")
+        clean.update(
+            environment_class="clean-baseline",
+            baseline_conditions=tuning_conditions("clean-baseline", False, False),
+            limits={"thermal_cutoff_c": 85, "sustained_target_c": 80,
+                    "cooldown_target_c": 75},
+        )
+        text = report.render([normal, clean], "")
+        self.assertIn("Conditions: **Normal use**", text)
+        self.assertIn("Conditions: **Clean baseline**", text)
+        self.assertIn("ChatGPT/browser/voice: yes", text)
+        self.assertIn("OpenCode: no", text)
+        self.assertIn("cutoff 85.0 °C", text)
+
     def test_tuning_record_shows_verified_trials_and_keeps_failures_separate(self):
         text = report.render([tuning_run()], "")
         self.assertIn("Thread sweep", text)
