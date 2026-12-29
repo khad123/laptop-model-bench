@@ -442,6 +442,29 @@ def tuning_lines(run):
     return lines
 
 
+def telemetry_text(telemetry):
+    frequency = telemetry.get("cpu_frequency_mhz") or {}
+    if frequency.get("observed"):
+        frequency_text = (
+            f"{frequency.get('min'):.0f}–{frequency.get('max'):.0f} MHz sampled"
+        )
+    else:
+        frequency_text = "CPU frequency not observed"
+    stream = telemetry.get("stream") or {}
+    if stream.get("observed"):
+        rate = stream.get("live_tps")
+        rate_text = "missing" if rate is None else f"{rate:.2f} tok/s"
+        stream_text = (
+            f"stream observed {stream.get('tokens')} tokens, live speed {rate_text}"
+        )
+    else:
+        stream_text = "stream tokens/speed not observed"
+    return (
+        f"{frequency_text}; {stream_text}; "
+        f"{telemetry.get('monitor_samples', 0)} monitor sample(s)"
+    )
+
+
 def render(runs, svg):
     runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
     baseline_runs = [r for r in runs if is_standard_baseline(r)]
@@ -529,6 +552,8 @@ def render(runs, svg):
             f"{number(limits.get('thermal_cutoff_c'))} °C, sustained target below "
             f"{number(limits.get('sustained_target_c'))} °C, cooldown "
             f"{number(limits.get('cooldown_target_c'))} °C",
+            *([f"- Live telemetry: {telemetry_text(run.get('live_telemetry'))}"]
+              if run.get("live_telemetry") else []),
             "",
             "### Exact settings",
             "",
@@ -565,18 +590,26 @@ def render(runs, svg):
             lines += [
                 "### Individual measured samples",
                 "",
-                "| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C |",
-                "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |",
+                "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
             ]
             for sample in run.get("samples", []):
                 if sample.get("phase") != "measured":
                     continue
+                freq_min = sample.get("cpu_frequency_min_mhz")
+                freq_max = sample.get("cpu_frequency_max_mhz")
+                freq_text = (
+                    f"{freq_min:.0f}–{freq_max:.0f}"
+                    if isinstance(freq_min, (int, float))
+                    and isinstance(freq_max, (int, float)) else "—"
+                )
                 lines.append(
                     f"| {sample.get('workload', '—')} | {sample.get('repeat', '—')} | "
                     f"{number(sample.get('ttft_ms'))} | {number(sample.get('prefill_tps'))} | "
                     f"{number(sample.get('decode_tps'))} | {number(sample.get('total_s'), 2)} | "
                     f"{gib(sample.get('mem_available_min_bytes'))} | "
-                    f"{gib(sample.get('process_rss_peak_bytes'))} | {number(sample.get('temp_max_c'))} |"
+                    f"{gib(sample.get('process_rss_peak_bytes'))} | {number(sample.get('temp_max_c'))} | "
+                    f"{freq_text} |"
                 )
             lines += [
                 "",

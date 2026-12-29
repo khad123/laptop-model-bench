@@ -191,6 +191,29 @@ class ReportTests(unittest.TestCase):
         self.assertIn("separate evidence", text)
         self.assertIn("Comparability", text)
 
+    def test_live_telemetry_is_shown_and_missing_values_are_explicit(self):
+        value = run()
+        value["samples"][0]["cpu_frequency_min_mhz"] = 1200
+        value["samples"][0]["cpu_frequency_max_mhz"] = 2400
+        value["live_telemetry"] = {
+            "monitor_samples": 5,
+            "cpu_frequency_mhz": {"observed": True, "min": 1200, "max": 2400, "last": 2000},
+            "stream": {"observed": True, "tokens": 3, "live_tps": 4.5, "elapsed_s": 0.7},
+        }
+        text = report.render([value], "")
+        self.assertIn("1200–2400 MHz sampled", text)
+        self.assertIn("stream observed 3 tokens", text)
+        self.assertIn("1200–2400", text)
+        missing = run("missing")
+        missing["live_telemetry"] = {
+            "monitor_samples": 2,
+            "cpu_frequency_mhz": {"observed": False, "min": None, "max": None, "last": None},
+            "stream": {"observed": False, "tokens": None, "live_tps": None, "elapsed_s": None},
+        }
+        text = report.render([missing], "")
+        self.assertIn("CPU frequency not observed", text)
+        self.assertIn("stream tokens/speed not observed", text)
+
     def test_tuning_record_shows_verified_trials_and_keeps_failures_separate(self):
         text = report.render([tuning_run()], "")
         self.assertIn("Thread sweep", text)
