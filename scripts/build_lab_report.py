@@ -51,14 +51,39 @@ def summarized(run):
     return groups
 
 
+def thermal_policy(run):
+    policy = run.get("thermal_policy")
+    if isinstance(policy, dict):
+        return policy
+    if run.get("baseline_eligible") is False and run.get("profile") != "short-calibration":
+        return {"name": "experimental", "experimental": True}
+    return {"name": "standard", "experimental": False}
+
+
+def is_experimental(run):
+    policy = thermal_policy(run)
+    return bool(policy.get("experimental")) or policy.get("name") != "standard"
+
+
 def is_calibration(run):
-    return run.get("profile") == "short-calibration" or run.get("baseline_eligible") is False
+    return run.get("profile") == "short-calibration" and not is_experimental(run)
+
+
+def is_standard_baseline(run):
+    return (
+        not is_experimental(run)
+        and not is_calibration(run)
+        and run.get("kind", "pilot") == "pilot"
+        and run.get("profile", "full-baseline") == "full-baseline"
+    )
 
 
 def chart_svg(runs):
     rows = []
     for run in runs:
-        if run.get("outcome", {}).get("status") != "completed" or is_calibration(run):
+        if run.get("outcome", {}).get("status") != "completed":
+            continue
+        if not is_standard_baseline(run):
             continue
         for workload, samples in sorted(summarized(run).items(), key=lambda x: int(x[0])):
             rows.append(
@@ -129,10 +154,16 @@ def tuning_lines(run):
     background = condition.get("background", {})
     yes_no = lambda value: "yes" if value else "no"
     loads = condition.get("cpu_load") or []
+    experimental_note = (
+        f"- Thermal policy: **Experimental {thermal_policy(run).get('name', 'unknown')} — "
+        "not a standard baseline**"
+        if is_experimental(run) else None
+    )
     lines = [
         f"## {model.get('name', run['run_id'])} — {run.get('recorded_at', '')}",
         "",
         f"- Run: `{run['run_id']}` · tuning · **{outcome.get('status', 'unknown')}**",
+        *([experimental_note] if experimental_note else []),
         *([f"- Stop/error: {'; '.join(map(str, errors))}"] if errors else []),
         f"- Model: `{model.get('file', '—')}`, sha256 `{model.get('sha256', '—')}`, "
         f"advertised {model.get('advertised_context', '—')} context tokens",
@@ -151,8 +182,9 @@ def tuning_lines(run):
         f"- Fixed settings for this sweep: context {settings.get('context', '—')}, "
         f"batch {settings.get('batch', '—')}, ubatch {settings.get('ubatch', '—')}. "
         "Context, batch and thinking settings were not varied here.",
-        f"- Safety policy: cutoff {number(policy.get('thermal_cutoff_c'))} °C, sustained "
-        f"target below {number(policy.get('sustained_target_c'))} °C, cool to "
+        f"- Safety policy: {policy.get('thermal_policy', 'standard')}, cutoff "
+        f"{number(policy.get('thermal_cutoff_c'))} °C, sustained target below "
+        f"{number(policy.get('sustained_target_c'))} °C, cool to "
         f"{number(policy.get('cooldown_target_c'))} °C before advancing, timeout "
         f"{number(policy.get('timeout_s'))} s.",
         "",
@@ -216,13 +248,17 @@ def tuning_lines(run):
 
 def render(runs, svg):
     runs = sorted(runs, key=lambda r: (r.get("recorded_at", ""), r["run_id"]))
-    baseline_runs = [r for r in runs if not is_calibration(r)]
+    baseline_runs = [r for r in runs if is_standard_baseline(r)]
     calibration_runs = [r for r in runs if is_calibration(r)]
+    experiment_runs = [r for r in runs if is_experimental(r)]
     completed_baselines = sum(
         1 for r in baseline_runs if r.get("outcome", {}).get("status") == "completed"
     )
     completed_calibrations = sum(
         1 for r in calibration_runs if r.get("outcome", {}).get("status") == "completed"
+    )
+    completed_experiments = sum(
+        1 for r in experiment_runs if r.get("outcome", {}).get("status") == "completed"
     )
     lines = [
         "# Local-model lab dashboard",
@@ -231,7 +267,8 @@ def render(runs, svg):
         "The frozen v1 results and leaderboards are not changed by this report.",
         "",
         f"**{completed_baselines} completed baseline(s)**, "
-        f"**{completed_calibrations} completed short calibration(s)** of {len(runs)}. "
+        f"**{completed_calibrations} completed short calibration(s)**, "
+        f"**{completed_experiments} completed experimental run(s)** of {len(runs)}. "
         "One model at a time; timings and memory belong to the recorded machine and settings.",
         "",
     ]
@@ -250,10 +287,16 @@ def render(runs, svg):
         settings = run.get("settings", {})
         outcome = run.get("outcome", {}).get("status", "unknown")
         errors = run.get("outcome", {}).get("errors") or []
-        profile_note = (
-            "**Short calibration — not a full baseline**"
-            if is_calibration(run) else "**Full baseline**"
-        )
+        if is_experimental(run):
+            policy = thermal_policy(run)
+            profile_note = (
+                f"**Experimental {policy.get('name', 'unknown')} — "
+                "not a standard baseline**"
+            )
+        elif is_calibration(run):
+            profile_note = "**Short calibration — not a full baseline**"
+        else:
+            profile_note = "**Full baseline**"
         limits = run.get("limits", {})
         condition = run.get("baseline_conditions") or {}
         environment = run.get("environment_class") or condition.get("environment_class")
@@ -285,8 +328,9 @@ def render(runs, svg):
             f"CPU load {'/'.join(str(x) for x in loads) or '—'}; power profile "
             f"{condition.get('power_profile', '—')}; idle "
             f"{number(condition.get('idle_temp_c'))} °C",
-            f"- Safety policy: cutoff {number(limits.get('thermal_cutoff_c'))} °C, sustained "
-            f"target below {number(limits.get('sustained_target_c'))} °C, cooldown "
+            f"- Safety policy: {thermal_policy(run).get('name', 'standard')}, cutoff "
+            f"{number(limits.get('thermal_cutoff_c'))} °C, sustained target below "
+            f"{number(limits.get('sustained_target_c'))} °C, cooldown "
             f"{number(limits.get('cooldown_target_c'))} °C",
             "",
             "### Exact settings",

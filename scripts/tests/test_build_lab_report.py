@@ -168,6 +168,25 @@ class ReportTests(unittest.TestCase):
         self.assertLess(text.index("First"), text.index("Second"))
         self.assertIn("2 completed baseline(s)", text)
         self.assertIn("0 completed short calibration(s)", text)
+        self.assertIn("0 completed experimental run(s)", text)
+
+    def test_experimental_thermal_policy_is_not_mixed_with_standard_baselines(self):
+        experiment = run("experimental")
+        experiment.update(
+            profile="full-baseline", baseline_eligible=False,
+            thermal_policy={
+                "name": "experimental-90", "hard_cutoff_c": 90,
+                "sustained_target_c": 80, "cooldown_target_c": 75,
+                "experimental": True,
+            },
+            limits={"thermal_cutoff_c": 90, "sustained_target_c": 80,
+                    "cooldown_target_c": 75},
+        )
+        text = report.render([experiment], "")
+        self.assertIn("**Experimental experimental-90 — not a standard baseline**", text)
+        self.assertIn("0 completed baseline(s)", text)
+        self.assertIn("1 completed experimental run(s)", text)
+        self.assertIn("cutoff 90.0 °C", text)
 
     def test_short_calibration_is_not_counted_as_a_baseline(self):
         calibration = run("calibration")
