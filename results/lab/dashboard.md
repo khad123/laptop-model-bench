@@ -2,7 +2,7 @@
 
 Generated from the sanitized, append-only lab evidence in [`runs.jsonl`](runs.jsonl). The frozen v1 results and leaderboards are not changed by this report.
 
-**0 completed baseline(s)**, **11 completed short calibration(s)**, **0 completed experimental run(s)** of 17. One model at a time; timings and memory belong to the recorded machine and settings.
+**0 completed baseline(s)**, **11 completed short calibration(s)**, **1 completed experimental run(s)** of 18. One model at a time; timings and memory belong to the recorded machine and settings.
 
 ![Measured prefill and decode throughput](throughput.svg)
 
@@ -528,3 +528,36 @@ Configured context is 2048; the largest deliberately sized input in this run was
 | 128 | 1 | 7318.0 | 17.5 | 5.6 |
 
 Run wall time 0.4 min; load 2.8 s; lowest available system memory 4.74 GiB; highest package temperature 60.0 °C.
+
+## Qwen_Qwen3.5-4B-Q4_K_M — 2026-12-29T13:46:16.719566Z
+
+- Run: `calibration-qwen35-2b-20261229T134526Z` · pilot · **completed**
+- Profile: **Experimental experimental-95 — not a standard baseline**
+- Model: `Qwen_Qwen3.5-4B-Q4_K_M.gguf`, 3,013,027,808 bytes, sha256 `13c16f426047e2de38cd075bdade4a7bcbc8c774384876f677740cda65f8a983`, advertised 262144 context tokens
+- Runtime: llama.cpp b13410, commit `afaa31378`, binary sha256 `93ad81354f2cada928fed8f049330278fa46f811c0e08e43288d0fe28055b0a7`
+- Device: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz, 8 logical CPUs, 7.37 GiB RAM, graphics Intel Corporation Kaby Lake-R GT2 [UHD Graphics 620] [8086:5917] (rev 07), kernel 7.3.11-1-omarchy
+- Conditions: **Clean baseline**; ChatGPT/browser/voice: no; OpenCode: no; other background processes: 102; available RAM 4.12 GiB; swap used 0.31 GiB of 7.37 GiB; CPU load 1.58/1.57/1.56; power profile governor=powersave;epp=balance_performance; idle 51.0 °C
+- Safety policy: experimental-95, cutoff 95.0 °C, sustained target below 90.0 °C, cooldown 75.0 °C
+- Live telemetry: 400–2402 MHz sampled; stream observed 32 tokens, live speed 2.70 tok/s; 181 monitor sample(s)
+
+### Exact settings
+
+| threads | context | batch | ubatch | other recorded settings |
+|---:|---:|---:|---:|---|
+| 1 | 2048 | 128 | 64 | cache_k=f16, cache_v=f16, device=none, flash_attention=off, gpu_layers=0, ignore_eos=True, load_mode=mmap, mlock=False, op_offload=False, output_tokens=32, parallel=1, projector=None, prompt_cache=False, seed=42, server_warmup=True, speculative=None, temperature=0, threads_batch=1 |
+
+Configured context is 2048; the largest deliberately sized input in this run was 128 tokens. This verifies that tested input, not a practical-context claim.
+
+### Individual measured samples
+
+| workload | repeat | TTFT ms | prefill tok/s | decode tok/s | total s | min available | peak RSS | max °C | CPU MHz |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 128 | 1 | 19084.9 | 6.7 | 2.6 | 30.94 | 3.99 GiB | 4.25 GiB | 59.0 | 400–2402 |
+
+### Medians by input size
+
+| input tokens | samples | TTFT ms | prefill tok/s | decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 19084.9 | 6.7 | 2.6 |
+
+Run wall time 0.8 min; load 5.3 s; lowest available system memory 3.99 GiB; highest package temperature 59.0 °C.
